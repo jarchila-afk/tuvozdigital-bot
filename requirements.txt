@@ -1,3 +1,37 @@
-Flask==3.0.0
-gunicorn==21.2.0
-psycopg2-binary
+Primero reviso si Groq puede hacer voz en español.
+
+Groq solo tiene voces en inglés y árabe, así que no sirve para español. Voy a usar las voces de Microsoft Edge (gratis, sin llave ni tarjeta), que tienen voces de Guatemala. Reviso la librería:
+
+Ajusto un detalle de puntuación para que la voz no haga pausas raras:
+
+Listo, amigo, ya tienes el **app.py** completo y el **requirements.txt**. Esta vez tienes que subir los 2 archivos a GitHub.
+
+**Cómo lo hice, en 3 líneas:**
+1. Groq no sirve para la voz: solo tiene voces en inglés y en árabe.
+2. Usé las voces de **Microsoft Edge** (la librería se llama edge-tts). Son gratis, sin tarjeta y suenan naturales. Puse la voz **Marta, de Guatemala**, un 10 % más despacio, y si esa falla usa Dalia, de México.
+3. Cuando el cliente manda audio, el bot toma el mismo texto que contestaría por escrito, le quita los emojis y asteriscos, lo convierte en voz y manda un solo audio. Si algo falla, contesta por escrito.
+
+**¿Necesitas otra llave?** No. La voz de Edge no pide llave ni cuenta. Lo único nuevo es una línea en **requirements.txt** (`edge-tts`) para que Render instale la librería de voz.
+
+**Lo que probé:**
+
+| Caso | Contesta |
+|---|---|
+| Cliente escribe | 1 texto, como siempre |
+| Cliente manda audio | 1 audio |
+| Meta manda el mismo audio 2 veces | Solo 1 respuesta |
+| La voz falla o Meta no acepta el audio | 1 texto |
+| Audio que no se entiende | 1 audio que dice "No te escuché bien…" |
+| Eso mismo, pero la voz también falla | 1 texto con "No te escuché bien…" |
+
+**Ten en cuenta:**
+- **No pude escuchar la voz real** porque desde aquí no tengo acceso al servicio de voz de Microsoft. Lo vamos a oír cuando lo subas.
+- **El audio llega como archivo de audio con su botón de play**, no como nota de voz verde. Para que fuera nota de voz haría falta un programa extra (ffmpeg) que Render gratis no trae.
+- **La voz de Edge es gratis pero no es un servicio oficial**, así que Microsoft podría cambiarla algún día. Si pasa, el bot no se cae: contesta por escrito.
+- **Si quieres voz de hombre**, en Render, en Environment, agrega `VOZ` con el valor `es-GT-AndresNeural`. No hay que tocar el código.
+
+**Para subirlo:**
+1. En GitHub, actualiza **app.py** y también **requirements.txt**.
+2. Espera a que Render diga "Live".
+3. Manda un audio desde el iPhone que diga "¿Cuánto cuesta el agente?".
+4. Mándame foto de lo que contesta. Si llega por escrito en vez de audio, mándame foto de las líneas de Logs que dicen "Voz:…".
