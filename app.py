@@ -35,6 +35,17 @@ GROQ_API_KEY = (os.environ.get("GROQ_API_KEY") or "").strip()
 GROQ_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 GROQ_MODELO = os.environ.get("GROQ_MODELO", "whisper-large-v3-turbo")
 
+# Groq (por Cloudflare) y los audios de Meta rechazan conexiones sin "User-Agent".
+# Por eso cada pedido de audio lleva este nombre de navegador.
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 TuVozDigitalBot/1.0"
+
+print(
+    "Audios: GROQ_API_KEY",
+    ("leída (empieza con " + GROQ_API_KEY[:4] + "..., " + str(len(GROQ_API_KEY)) + " letras)")
+    if GROQ_API_KEY else "NO ENCONTRADA en Render",
+    flush=True,
+)
+
 # Base de datos para recordar clientes (Neon, gratis). Se guarda en Render.
 DATABASE_URL = (os.environ.get("DATABASE_URL") or "").strip()
 # Horas sin escribir para considerar que el cliente "regresa"
@@ -201,16 +212,19 @@ def descargar_audio(media_id):
         # Paso 1: pedirle a Meta la direccion del audio
         req = urllib.request.Request(
             f"{GRAPH_URL}/{media_id}",
-            headers={"Authorization": f"Bearer {ACCESS_TOKEN}"},
+            headers={"Authorization": f"Bearer {ACCESS_TOKEN}", "User-Agent": USER_AGENT},
         )
         with urllib.request.urlopen(req, timeout=15) as r:
             info = json.loads(r.read().decode("utf-8"))
         url = info.get("url")
         tipo = (info.get("mime_type") or "audio/ogg").split(";")[0].strip()
         if not url:
+            print("Audio: Meta no dio la dirección del audio:", info, flush=True)
             return None, None
         # Paso 2: bajar el audio (tambien pide el token)
-        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {ACCESS_TOKEN}"})
+        req = urllib.request.Request(
+            url, headers={"Authorization": f"Bearer {ACCESS_TOKEN}", "User-Agent": USER_AGENT}
+        )
         with urllib.request.urlopen(req, timeout=30) as r:
             datos = r.read()
         print("Audio descargado:", len(datos), "bytes,", tipo, flush=True)
@@ -260,6 +274,7 @@ def transcribir_audio(datos, tipo):
         headers={
             "Authorization": f"Bearer {GROQ_API_KEY}",
             "Content-Type": f"multipart/form-data; boundary={limite}",
+            "User-Agent": USER_AGENT,
         },
         method="POST",
     )
@@ -275,8 +290,10 @@ def transcribir_audio(datos, tipo):
     print("Audio convertido a texto:", texto, flush=True)
     limpio = texto.lower()
     if len(re.sub(r"[^a-záéíóúñü0-9]", "", limpio)) < 2:
-        return None  # vacio o solo ruido
+        print("Audio: Groq no encontró palabras (vacío o solo ruido)", flush=True)
+        return None
     if any(f in limpio for f in FRASES_FANTASMA):
+        print("Audio: Groq devolvió una frase de ruido, se ignora", flush=True)
         return None
     return texto
 
@@ -801,6 +818,7 @@ def atender_mensaje(msg_id, numero, texto, tipo, nombre_perfil, media_id=None):
         # Audio: se baja, se convierte a texto y sigue como mensaje escrito normal
         if tipo == "audio":
             transcrito = None
+            print("Audio recibido de", numero, "- id:", media_id, flush=True)
             if media_id:
                 datos, tipo_audio = descargar_audio(media_id)
                 if datos:
