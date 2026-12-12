@@ -29,6 +29,12 @@ PHONE_NUMBER_ID = os.environ.get("PHONE_NUMBER_ID")
 ADMIN_NUMBER = (os.environ.get("ADMIN_NUMBER") or "").replace("+", "").replace(" ", "").strip()
 GRAPH_URL = "https://graph.facebook.com/v23.0"
 
+# Llave para convertir audios a texto (Groq, plan gratis). Se guarda en Render.
+# Si no esta puesta, el bot sigue igual y a los audios les contesta NO_TE_ESCUCHE.
+GROQ_API_KEY = (os.environ.get("GROQ_API_KEY") or "").strip()
+GROQ_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
+GROQ_MODELO = os.environ.get("GROQ_MODELO", "whisper-large-v3-turbo")
+
 # Base de datos para recordar clientes (Neon, gratis). Se guarda en Render.
 DATABASE_URL = (os.environ.get("DATABASE_URL") or "").strip()
 # Horas sin escribir para considerar que el cliente "regresa"
@@ -107,6 +113,8 @@ UBICACION = (
     "Si quieres agendar una cita, escribe *cita*."
 )
 
+NO_TE_ESCUCHE = "No te escuché bien, ¿me lo puedes escribir por favor?"
+
 GRACIAS_CITA = (
     "✅ ¡Listo! Ya pasamos tu solicitud de cita. "
     "Te confirmamos muy pronto por aquí mismo."
@@ -183,6 +191,94 @@ def avisar_admin(texto_aviso, numero_cliente, detalle):
     print("Usando plantilla aviso_asesor", flush=True)
     if not enviar_plantilla(ADMIN_NUMBER, "aviso_asesor", ["+" + numero_cliente, detalle]):
         enviar_mensaje(ADMIN_NUMBER, texto_aviso)
+
+
+# ---------- Audios: descargar y convertir a texto ----------
+
+def descargar_audio(media_id):
+    """Baja el audio de WhatsApp. Devuelve (bytes, tipo) o (None, None)."""
+    try:
+        # Paso 1: pedirle a Meta la direccion del audio
+        req = urllib.request.Request(
+            f"{GRAPH_URL}/{media_id}",
+            headers={"Authorization": f"Bearer {ACCESS_TOKEN}"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as r:
+            info = json.loads(r.read().decode("utf-8"))
+        url = info.get("url")
+        tipo = (info.get("mime_type") or "audio/ogg").split(";")[0].strip()
+        if not url:
+            return None, None
+        # Paso 2: bajar el audio (tambien pide el token)
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {ACCESS_TOKEN}"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            datos = r.read()
+        print("Audio descargado:", len(datos), "bytes,", tipo, flush=True)
+        return datos, tipo
+    except urllib.error.HTTPError as e:
+        print("Error al bajar audio:", e.code, e.read().decode(errors="ignore"), flush=True)
+    except Exception as e:
+        print("Error al bajar audio:", e, flush=True)
+    return None, None
+
+
+EXTENSIONES = {
+    "audio/ogg": "ogg", "audio/opus": "ogg", "audio/mpeg": "mp3", "audio/mp3": "mp3",
+    "audio/mp4": "m4a", "audio/m4a": "m4a", "audio/aac": "m4a", "audio/amr": "amr",
+    "audio/wav": "wav", "audio/x-wav": "wav", "audio/webm": "webm",
+}
+
+# Frases que Whisper a veces "inventa" cuando el audio esta vacio o con ruido
+FRASES_FANTASMA = (
+    "subtitulos", "subtítulos", "amara.org", "gracias por ver", "suscribete",
+    "suscríbete", "gracias por su atencion", "gracias por su atención",
+)
+
+
+def transcribir_audio(datos, tipo):
+    """Convierte el audio a texto con Groq (Whisper). Devuelve el texto o None."""
+    if not GROQ_API_KEY:
+        print("Audio recibido pero falta GROQ_API_KEY en Render", flush=True)
+        return None
+    ext = EXTENSIONES.get(tipo, "ogg")
+    limite = "----TuVozDigital" + str(int(time.time() * 1000))
+    partes = []
+    for nombre, valor in (("model", GROQ_MODELO), ("language", "es"),
+                          ("response_format", "json"), ("temperature", "0")):
+        partes.append(
+            f"--{limite}\r\nContent-Disposition: form-data; name=\"{nombre}\"\r\n\r\n{valor}\r\n"
+            .encode("utf-8")
+        )
+    partes.append(
+        f"--{limite}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.{ext}\"\r\n"
+        f"Content-Type: {tipo}\r\n\r\n".encode("utf-8") + datos + b"\r\n"
+    )
+    partes.append(f"--{limite}--\r\n".encode("utf-8"))
+    req = urllib.request.Request(
+        GROQ_URL,
+        data=b"".join(partes),
+        headers={
+            "Authorization": f"Bearer {GROQ_API_KEY}",
+            "Content-Type": f"multipart/form-data; boundary={limite}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            texto = (json.loads(r.read().decode("utf-8")).get("text") or "").strip()
+    except urllib.error.HTTPError as e:
+        print("Error al transcribir:", e.code, e.read().decode(errors="ignore"), flush=True)
+        return None
+    except Exception as e:
+        print("Error al transcribir:", e, flush=True)
+        return None
+    print("Audio convertido a texto:", texto, flush=True)
+    limpio = texto.lower()
+    if len(re.sub(r"[^a-záéíóúñü0-9]", "", limpio)) < 2:
+        return None  # vacio o solo ruido
+    if any(f in limpio for f in FRASES_FANTASMA):
+        return None
+    return texto
 
 
 # ---------- Memoria de clientes (base de datos) ----------
@@ -688,7 +784,8 @@ def recibir():
                     # asi Meta no vuelve a mandar el mismo mensaje.
                     threading.Thread(
                         target=atender_mensaje,
-                        args=(msg.get("id"), numero, texto, tipo, perfiles.get(numero)),
+                        args=(msg.get("id"), numero, texto, tipo, perfiles.get(numero),
+                              (msg.get("audio") or {}).get("id")),
                         daemon=True,
                     ).start()
     except Exception as e:
@@ -696,11 +793,30 @@ def recibir():
     return "OK", 200
 
 
-def atender_mensaje(msg_id, numero, texto, tipo, nombre_perfil):
+def atender_mensaje(msg_id, numero, texto, tipo, nombre_perfil, media_id=None):
     try:
         if ya_procesado(msg_id):
             print("Mensaje repetido de Meta, no se contesta otra vez:", msg_id, flush=True)
             return
+        # Audio: se baja, se convierte a texto y sigue como mensaje escrito normal
+        if tipo == "audio":
+            transcrito = None
+            if media_id:
+                datos, tipo_audio = descargar_audio(media_id)
+                if datos:
+                    transcrito = transcribir_audio(datos, tipo_audio)
+            if not transcrito:
+                # No se entendio: un solo mensaje corto al cliente
+                enviar_mensaje(numero, NO_TE_ESCUCHE)
+                if estado_clientes.get(numero) == "con_asesor":
+                    avisar_admin(
+                        f"🎤 *+{numero} mandó un audio que no se entendió.*\n"
+                        f"Abrir su chat: https://wa.me/{numero}",
+                        numero,
+                        "mandó un audio que no se entendió",
+                    )
+                return
+            texto, tipo = transcrito, "text"
         procesar(numero, texto, tipo, nombre_perfil)
     except Exception as e:
         print("Error procesando mensaje:", e, flush=True)
