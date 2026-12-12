@@ -5,6 +5,8 @@ import urllib.request
 import urllib.error
 import time
 import re
+import threading
+import unicodedata
 
 try:
     import psycopg2
@@ -86,6 +88,28 @@ GRACIAS_DATOS = (
     "✅ ¡Gracias! Ya le pasamos tu información al asesor. "
     "Te escribirá muy pronto.\n\n"
     "Si quieres volver al menú, escribe *menu*."
+)
+
+# Textos para cuando el cliente escribe con sus propias palabras (sin numero)
+CITA = (
+    "📅 ¡Con gusto te agendamos!\n\n"
+    "Escríbeme tu nombre y el día y la hora que te quedan mejor, "
+    "y te confirmamos muy pronto."
+)
+
+URGENCIA = (
+    "😟 Lamentamos mucho la molestia. Podemos darte una cita *hoy mismo*.\n\n"
+    "Escríbeme tu nombre y a qué hora puedes venir, y te confirmamos de una vez."
+)
+
+UBICACION = (
+    "📍 Estamos en el Km 25 Carretera a El Salvador, Villa Canales, Guatemala.\n\n"
+    "Si quieres agendar una cita, escribe *cita*."
+)
+
+GRACIAS_CITA = (
+    "✅ ¡Listo! Ya pasamos tu solicitud de cita. "
+    "Te confirmamos muy pronto por aquí mismo."
 )
 
 
@@ -308,34 +332,130 @@ def es_cliente_que_regresa(cliente):
 
 
 def mensaje_bienvenida_regreso(cliente):
+    """Saludo para un cliente que ya conocemos.
+    La memoria solo sirve para saludarlo por su nombre: el menu es el mismo de siempre."""
     nombre = cliente.get("nombre")
-    saludo = f"¡Hola de nuevo, {nombre}! 👋" if nombre else "¡Hola de nuevo! 👋 Qué gusto saludarte otra vez."
-    opcion = cliente.get("opcion")
-    negocio = cliente.get("negocio")
+    saludo = f"¡Hola de nuevo, {nombre}! 👋" if nombre else "¡Hola de nuevo! 👋"
+    # Mismo MENU, solo cambia la primera linea del saludo
+    return MENU.replace("¡Hola! 👋", saludo, 1)
 
-    if opcion == "3":
-        detalle = "La vez pasada pediste hablar con un asesor"
-        if negocio:
-            detalle += f" sobre tu negocio (_{negocio}_)"
-        return (
-            f"{saludo}\n\n{detalle}.\n\n"
-            "¿Quieres que el asesor te vuelva a contactar?\n"
-            "Escribe *3* para hablar con un asesor o *menu* para ver todas las opciones."
-        )
 
-    if opcion in ("1", "2"):
-        return (
-            f"{saludo}\n\n"
-            f"La vez pasada preguntaste por *{NOMBRE_OPCION[opcion]}*. "
-            "¿Quieres seguir con eso o hablar con un asesor?\n\n"
-            f"Escribe *{opcion}* para seguir con eso, *3* para hablar con un asesor "
-            "o *menu* para ver todas las opciones."
-        )
+# ---------- Entender palabras libres (sin numero) ----------
 
-    return (
-        f"{saludo}\n\n¿En qué te puedo ayudar hoy?\n"
-        "Escribe *3* para hablar con un asesor o *menu* para ver todas las opciones."
-    )
+def normalizar(texto):
+    """Minusculas, sin tildes y sin signos: '¿Dónde están?' -> 'donde estan'."""
+    t = unicodedata.normalize("NFD", (texto or "").lower())
+    t = "".join(c for c in t if unicodedata.category(c) != "Mn")
+    t = re.sub(r"[^a-z0-9#]+", " ", t)
+    return " ".join(t.split())
+
+
+# El orden importa: se revisa de arriba hacia abajo y gana la primera que coincida
+INTENCIONES = [
+    ("urgencia", [
+        r"\bduele", r"\bdolor", r"\burgen", r"\bemergencia", r"\bsangra",
+        r"\bhinchad", r"\binflamad", r"\binfeccion", r"\babsceso",
+        r"se me (quebro|rompio|cayo|partio)",
+    ]),
+    ("cita", [
+        r"\bcitas?\b", r"\bagend", r"\breserv", r"\bturno\b", r"\bapartar\b",
+        r"\bme pueden atender\b", r"\bpuedo ir\b",
+    ]),
+    ("asesor", [
+        r"\basesor", r"\bdoctor", r"\bdoctora\b", r"\bdr\b", r"\bdra\b",
+        r"\bhablar con\b", r"\buna persona\b", r"\bhumano\b", r"\bagente\b",
+        r"\bllam(en|ar|eme|enme)\b", r"\bencargad", r"\batiend(a|e) alguien\b",
+    ]),
+    ("precios", [
+        r"\bcuanto\b", r"\bcuesta", r"\bcosto", r"\bprecio", r"\bvale\b",
+        r"\bcobran\b", r"\btarifa", r"\bplan(es)?\b", r"\bpaquete",
+        r"\bmensualidad", r"\bcotiza", r"\bsale\b",
+    ]),
+    ("ubicacion", [
+        r"\bdonde\b", r"\bubicad", r"\bubicacion", r"\bdireccion",
+        r"\bcomo llego\b", r"\bmapa\b", r"\bwaze\b", r"\bmaps\b",
+        r"\bqueda[n]?\b",
+    ]),
+    ("info", [
+        r"\bque hace\b", r"\bchatbot", r"\bcomo funciona", r"\bque es\b",
+        r"\binformacion\b", r"\binfo\b", r"\bque ofrecen\b", r"\bservicios?\b",
+    ]),
+]
+
+
+def detectar_intencion(texto):
+    """Devuelve 'urgencia', 'cita', 'asesor', 'precios', 'ubicacion', 'info' o None."""
+    t = normalizar(texto)
+    if not t:
+        return None
+    for nombre, patrones in INTENCIONES:
+        for p in patrones:
+            if re.search(p, t):
+                return nombre
+    return None
+
+
+# Que opcion se guarda en la memoria segun lo que pidio
+OPCION_DE_INTENCION = {
+    "info": "1",
+    "precios": "2",
+    "asesor": "3",
+    "cita": "cita",
+    "urgencia": "urgencia",
+    "ubicacion": "ubicacion",
+}
+
+
+# ---------- No contestar dos veces el mismo mensaje ----------
+# Meta a veces manda el MISMO mensaje dos veces (cuando el servidor tarda en
+# contestar, por ejemplo al despertar o al leer la base de datos). Antes el bot
+# contestaba las dos veces: primero con la memoria y luego con el menu.
+# Ahora cada mensaje (por su id) se contesta UNA sola vez.
+
+_ids_vistos = {}
+_ids_lock = threading.Lock()
+_tabla_ids_lista = False
+
+
+def ya_procesado(msg_id):
+    """True si este mensaje ya se contesto antes. Si es nuevo, lo marca."""
+    global _tabla_ids_lista
+    if not msg_id:
+        return False
+    ahora = time.time()
+    with _ids_lock:
+        # limpiar ids de mas de 1 dia
+        if len(_ids_vistos) > 5000:
+            for k in [k for k, v in _ids_vistos.items() if ahora - v > 86400]:
+                _ids_vistos.pop(k, None)
+        if msg_id in _ids_vistos:
+            return True
+        _ids_vistos[msg_id] = ahora
+    # Tambien en la base de datos (sirve aunque el servidor se reinicie)
+    try:
+        conn = conectar_db()
+        if conn is None:
+            return False
+        try:
+            with conn:
+                with conn.cursor() as cur:
+                    if not _tabla_ids_lista:
+                        cur.execute(
+                            "CREATE TABLE IF NOT EXISTS mensajes_procesados ("
+                            "id TEXT PRIMARY KEY, fecha TIMESTAMPTZ DEFAULT NOW())"
+                        )
+                        _tabla_ids_lista = True
+                    cur.execute(
+                        "INSERT INTO mensajes_procesados (id) VALUES (%s) "
+                        "ON CONFLICT (id) DO NOTHING",
+                        (msg_id,),
+                    )
+                    return cur.rowcount == 0  # 0 = ya existia
+        finally:
+            conn.close()
+    except Exception as e:
+        print("Memoria: error revisando mensaje repetido:", e, flush=True)
+        return False
 
 
 def opcion_3_cliente_conocido(negocio):
@@ -370,7 +490,46 @@ def reenviar_desde_admin(texto):
         )
 
 
+def aviso_asesor(numero, cliente, negocio_conocido):
+    """Aviso a Jaime de que un cliente pidio asesor (igual que antes)."""
+    datos_extra = ""
+    if cliente and cliente.get("nombre"):
+        datos_extra += f"Nombre: {cliente['nombre']}\n"
+    if negocio_conocido:
+        datos_extra += f"Negocio: {negocio_conocido}\n"
+    if cliente:
+        datos_extra += "(Cliente que ya había escrito antes)\n"
+    avisar_admin(
+        "🔔 *Nuevo cliente pide asesor*\n"
+        f"Número: +{numero}\n"
+        f"{datos_extra}"
+        f"Abrir su chat: https://wa.me/{numero}\n\n"
+        "Para responderle desde aquí escribe:\n"
+        f"#{numero} tu mensaje",
+        numero,
+        "pidió hablar con un asesor",
+    )
+
+
+def aviso_cita(numero, cliente, texto, urgente):
+    titulo = "🚨 *URGENCIA: cliente con dolor, ofrecer cita HOY*" if urgente else "📅 *Cliente quiere una cita*"
+    nombre = f"Nombre: {cliente['nombre']}\n" if cliente and cliente.get("nombre") else ""
+    avisar_admin(
+        f"{titulo}\n"
+        f"Número: +{numero}\n"
+        f"{nombre}"
+        f"Escribió: {texto}\n"
+        f"Abrir su chat: https://wa.me/{numero}\n\n"
+        f"Responder: #{numero} tu mensaje",
+        numero,
+        ("URGENCIA - " if urgente else "pide cita - ") + texto,
+    )
+
+
 def procesar(numero, texto, tipo, nombre_perfil=None):
+    """Contesta UN solo mensaje al cliente por cada mensaje que escribe.
+    Orden: 1) la pregunta nueva  2) lo que estaba pendiente  3) el menu.
+    La memoria solo ayuda (nombre, negocio); nunca contesta en lugar de la pregunta nueva."""
     global ultimo_mensaje_admin
     t = (texto or "").strip().lower()
 
@@ -385,70 +544,88 @@ def procesar(numero, texto, tipo, nombre_perfil=None):
 
     estado = estado_clientes.get(numero)
 
-    # ---- Memoria: leer lo que sabemos y guardar este mensaje ----
+    # ---- Memoria: leer lo que sabemos (solo para ayudar, no para contestar) ----
     cliente = leer_cliente(numero)  # None si es nuevo (o si la memoria falla)
     regresa = es_cliente_que_regresa(cliente)
     negocio_conocido = (cliente or {}).get("negocio")
 
-    opcion_elegida = t if t in ("1", "2", "3") else None
+    # ---- Que pide AHORA el cliente ----
+    if t in ("1", "2", "3"):
+        intencion = {"1": "info", "2": "precios", "3": "asesor"}[t]
+    elif t in SALUDOS:
+        intencion = "saludo"
+    elif tipo == "text":
+        intencion = detectar_intencion(texto)
+    else:
+        intencion = None
+
+    # ---- Guardar en memoria ----
     negocio_nuevo = None
-    if (estado == "esperando" and tipo == "text" and texto and not negocio_conocido
-            and t not in SALUDOS and not opcion_elegida):
+    if (estado == "esperando" and intencion is None and tipo == "text" and texto
+            and not negocio_conocido):
         negocio_nuevo = " ".join(texto.split())[:200]
     guardar_cliente(
         numero,
         nombre=detectar_nombre(texto),
         nombre_perfil=nombre_perfil,
-        opcion=opcion_elegida,
+        opcion=OPCION_DE_INTENCION.get(intencion),
         negocio=negocio_nuevo,
     )
 
-    # Saludos o "menu": vuelve al inicio
-    if t in SALUDOS:
+    respuesta = None  # el UNICO mensaje que se le manda al cliente
+
+    # 1) Saludo o "menu": vuelve al inicio
+    if intencion == "saludo":
         estado_clientes.pop(numero, None)
         if regresa and t not in PALABRAS_MENU:
-            # Cliente que ya conocemos: lo saludamos sin repetir todo
-            enviar_mensaje(numero, mensaje_bienvenida_regreso(cliente))
+            respuesta = mensaje_bienvenida_regreso(cliente)
         else:
-            enviar_mensaje(numero, MENU)
-        return
+            respuesta = MENU
 
-    if t == "1":
-        enviar_mensaje(numero, OPCION_1)
-        return
-    if t == "2":
-        enviar_mensaje(numero, OPCION_2)
-        return
-    if t == "3":
-        estado_clientes[numero] = "esperando"
-        if negocio_conocido:
-            enviar_mensaje(numero, opcion_3_cliente_conocido(negocio_conocido))
-        else:
-            enviar_mensaje(numero, OPCION_3)
-        datos_extra = ""
-        if cliente and cliente.get("nombre"):
-            datos_extra += f"Nombre: {cliente['nombre']}\n"
-        if negocio_conocido:
-            datos_extra += f"Negocio: {negocio_conocido}\n"
-        if cliente:
-            datos_extra += "(Cliente que ya había escrito antes)\n"
+    # 2) Pregunta nueva: se contesta primero, aunque antes haya pedido otra cosa
+    elif intencion is not None:
+        if estado == "con_asesor":
+            # El asesor igual ve lo que escribio
+            avisar_admin(
+                f"💬 *Mensaje de +{numero}:*\n{texto}\n\n"
+                f"Responder: #{numero} tu mensaje",
+                numero,
+                texto,
+            )
+        estado_clientes.pop(numero, None)
+
+        if intencion == "info":
+            respuesta = OPCION_1
+        elif intencion == "precios":
+            respuesta = OPCION_2
+        elif intencion == "ubicacion":
+            respuesta = UBICACION
+        elif intencion in ("cita", "urgencia"):
+            estado_clientes[numero] = "esperando_cita"
+            respuesta = URGENCIA if intencion == "urgencia" else CITA
+            aviso_cita(numero, cliente, texto or t, intencion == "urgencia")
+        elif intencion == "asesor":
+            estado_clientes[numero] = "esperando"
+            respuesta = opcion_3_cliente_conocido(negocio_conocido) if negocio_conocido else OPCION_3
+            aviso_asesor(numero, cliente, negocio_conocido)
+
+    # 3) Lo que estaba pendiente: datos para la cita
+    elif estado == "esperando_cita":
+        contenido = texto if tipo == "text" else f"[envió un mensaje de tipo: {tipo}]"
+        respuesta = GRACIAS_CITA
+        estado_clientes[numero] = "con_asesor"
         avisar_admin(
-            "🔔 *Nuevo cliente pide asesor*\n"
-            f"Número: +{numero}\n"
-            f"{datos_extra}"
-            f"Abrir su chat: https://wa.me/{numero}\n\n"
-            "Para responderle desde aquí escribe:\n"
-            f"#{numero} tu mensaje",
+            f"📅 *Datos para la cita de +{numero}:*\n{contenido}\n\n"
+            f"Responder: #{numero} tu mensaje",
             numero,
-            "pidió hablar con un asesor",
+            contenido,
         )
-        return
 
-    # Cliente que ya pidio asesor: reenviar lo que escriba
-    if estado in ("esperando", "con_asesor"):
+    # 3) Lo que estaba pendiente: ya pidio asesor, reenviar lo que escriba
+    elif estado in ("esperando", "con_asesor"):
         contenido = texto if tipo == "text" else f"[envió un mensaje de tipo: {tipo}]"
         if estado == "esperando":
-            enviar_mensaje(numero, GRACIAS_DATOS)
+            respuesta = GRACIAS_DATOS
             estado_clientes[numero] = "con_asesor"
         avisar_admin(
             f"💬 *Mensaje de +{numero}:*\n{contenido}\n\n"
@@ -456,13 +633,14 @@ def procesar(numero, texto, tipo, nombre_perfil=None):
             numero,
             contenido,
         )
-        return
 
-    # Cualquier otra cosa: mostrar el menu (o saludo de regreso si ya lo conocemos)
-    if regresa:
-        enviar_mensaje(numero, mensaje_bienvenida_regreso(cliente))
+    # 4) No entendimos: mostrar el menu (con su nombre si ya lo conocemos)
     else:
-        enviar_mensaje(numero, MENU)
+        respuesta = mensaje_bienvenida_regreso(cliente) if regresa else MENU
+
+    # Un solo mensaje, siempre
+    if respuesta:
+        enviar_mensaje(numero, respuesta)
 
 
 # ---------- Rutas ----------
@@ -499,10 +677,26 @@ def recibir():
                     tipo = msg.get("type", "")
                     texto = msg.get("text", {}).get("body", "") if tipo == "text" else ""
                     print("Mensaje de", numero, ":", texto or f"[{tipo}]", flush=True)
-                    procesar(numero, texto, tipo, perfiles.get(numero))
+                    # Contestamos "OK" a Meta de inmediato y el bot trabaja aparte,
+                    # asi Meta no vuelve a mandar el mismo mensaje.
+                    threading.Thread(
+                        target=atender_mensaje,
+                        args=(msg.get("id"), numero, texto, tipo, perfiles.get(numero)),
+                        daemon=True,
+                    ).start()
     except Exception as e:
         print("Error procesando mensaje:", e, flush=True)
     return "OK", 200
+
+
+def atender_mensaje(msg_id, numero, texto, tipo, nombre_perfil):
+    try:
+        if ya_procesado(msg_id):
+            print("Mensaje repetido de Meta, no se contesta otra vez:", msg_id, flush=True)
+            return
+        procesar(numero, texto, tipo, nombre_perfil)
+    except Exception as e:
+        print("Error procesando mensaje:", e, flush=True)
 
 
 if __name__ == "__main__":
