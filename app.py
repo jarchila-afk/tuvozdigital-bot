@@ -57,13 +57,13 @@ MENU = (
     "Ayudamos a negocios de Guatemala a atender a sus clientes "
     "por WhatsApp las 24 horas con un asistente automático.\n\n"
     "Escribe el número de la opción:\n"
-    "1️⃣ ¿Qué hace un chatbot por mi negocio?\n"
+    "1️⃣ ¿Qué hace un Agente de IA por mi negocio?\n"
     "2️⃣ Planes y precios\n"
     "3️⃣ Hablar con un asesor"
 )
 
 OPCION_1 = (
-    "🤖 Un chatbot de WhatsApp:\n\n"
+    "🤖 Un agente de WhatsApp:\n\n"
     "• Responde a tus clientes al instante, de día y de noche\n"
     "• Da precios, horarios y ubicación sin que tú estés pendiente\n"
     "• Toma pedidos y datos de contacto\n"
@@ -361,9 +361,15 @@ INTENCIONES = [
         r"\bcitas?\b", r"\bagend", r"\breserv", r"\bturno\b", r"\bapartar\b",
         r"\bme pueden atender\b", r"\bpuedo ir\b",
     ]),
+    # Preguntas de "que hace / que es / para que sirve": opcion 1, aunque digan "agente"
+    ("info", [
+        r"\bque hace", r"\bque es\b", r"\bpara que sirve", r"\bcomo funciona",
+        r"\bque puede hacer", r"\bque me ofrece",
+    ]),
+    # Hablar con una persona: solo cuando lo pide claramente
     ("asesor", [
         r"\basesor", r"\bdoctor", r"\bdoctora\b", r"\bdr\b", r"\bdra\b",
-        r"\bhablar con\b", r"\buna persona\b", r"\bhumano\b", r"\bagente\b",
+        r"\bhablar con\b", r"\buna persona\b", r"\bhumano\b",
         r"\bllam(en|ar|eme|enme)\b", r"\bencargad", r"\batiend(a|e) alguien\b",
     ]),
     ("precios", [
@@ -379,6 +385,7 @@ INTENCIONES = [
     ("info", [
         r"\bque hace\b", r"\bchatbot", r"\bcomo funciona", r"\bque es\b",
         r"\binformacion\b", r"\binfo\b", r"\bque ofrecen\b", r"\bservicios?\b",
+        r"\bagentes?\b",
     ]),
 ]
 
