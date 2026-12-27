@@ -129,7 +129,9 @@ FRASE_SABADO_6AM = (
 
 # ---------- 6. Ajustes ----------
 
-VOZ_ACTIVA = False  # la voz sigue apagada; por ahora todo sale por escrito
+# True: a una nota de voz se contesta con voz. False: siempre por escrito.
+# A un mensaje escrito SIEMPRE se le contesta por escrito.
+VOZ_ACTIVA = True
 
 # Horarios de MENTIRA para demostraciones, hasta tener el horario real
 HORARIOS_DEMO = {
@@ -481,8 +483,7 @@ def crear_respuesta(tipo, texto, humano=False, motivo="", cita=None):
     return {
         "texto": texto,
         "tipo": tipo,
-        "formato": formato,                                   # como DEBERIA ir
-        "enviar_como": formato if VOZ_ACTIVA else "texto",    # como va hoy
+        "formato": formato,
         "pasar_a_humano": humano,
         "motivo": motivo,
         "cita": cita,                                         # para el Paso 3
@@ -733,13 +734,84 @@ _demos = {}  # numero -> estado de la conversacion
 _demos_lock = threading.Lock()
 
 
+# ---------- Texto hablado: numeros, precios y horas en palabras ----------
+
+_UNIDADES = ("cero uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince "
+             "dieciséis diecisiete dieciocho diecinueve veinte veintiuno veintidós veintitrés veinticuatro "
+             "veinticinco veintiséis veintisiete veintiocho veintinueve").split()
+_DECENAS = ["", "", "", "treinta", "cuarenta", "cincuenta", "sesenta", "setenta", "ochenta", "noventa"]
+_CENTENAS = ["", "ciento", "doscientos", "trescientos", "cuatrocientos", "quinientos",
+             "seiscientos", "setecientos", "ochocientos", "novecientos"]
+
+
+def en_palabras(n):
+    if n < 30:
+        return _UNIDADES[n]
+    if n < 100:
+        return _DECENAS[n // 10] + (f" y {_UNIDADES[n % 10]}" if n % 10 else "")
+    if n == 100:
+        return "cien"
+    if n < 1000:
+        return _CENTENAS[n // 100] + (f" {en_palabras(n % 100)}" if n % 100 else "")
+    if n < 1000000:
+        miles = "mil" if n < 2000 else _corto(n // 1000) + " mil"
+        return miles + (f" {en_palabras(n % 1000)}" if n % 1000 else "")
+    return str(n)
+
+
+def _corto(n):
+    """'veintiuno' -> 'veintiún', 'uno' -> 'un' (para decir 'un quetzal')."""
+    return re.sub(r"uno$", "un", en_palabras(n)).replace("veintiun", "veintiún")
+
+
+def _hora_hablada(m):
+    h, minutos = int(m.group(2)) % 12, int(m.group(3))
+    pm = m.group(4) == "p"
+    if h == 0:
+        momento = "del mediodía" if pm else "de la noche"
+    else:
+        momento = ("de la noche" if h >= 7 else "de la tarde") if pm else "de la mañana"
+    hora = "una" if h == 1 else en_palabras(h or 12)
+    hora += {0: "", 15: " y cuarto", 30: " y media"}.get(minutos, f" y {en_palabras(minutos)}")
+    antes = m.group(1) or ""
+    if h == 1:
+        antes = antes.replace("las", "la")
+    return f"{antes}{hora} {momento}"
+
+
+def texto_hablado(texto):
+    """Pasa una respuesta escrita a como la diria una recepcionista."""
+    t = texto
+    t = re.sub(r"Le atiende: EJEMPLO \d+( _\(DEMO\)_)?", "Le atiende una colaboradora de ejemplo", t)
+    t = t.replace(" _(horarios DEMO)_", " Son horarios de demostración.")
+    t = t.replace(" _(horario DEMO)_", ", en horario de demostración")
+    t = re.sub(r"\bcorte \+ barba", "corte con barba", t)
+    t = t.replace("Corte + barba", "Corte con barba")
+    t = re.sub(r" \(Q(\d+)\)", r", Q\1", t)
+    t = re.sub(r"([ap]\.m\.)(?=\s*$|\s+[¿¡A-ZÁÉÍÓÚÑ])", r"\1.", t)  # punto final de la frase
+    t = re.sub(r"(\blas )?\b(\d{1,2}):(\d{2}) ([ap])\.m\.", _hora_hablada, t)
+    t = re.sub(r"Q(\d+)", lambda m: _corto(int(m.group(1))) + (" quetzal" if m.group(1) == "1" else " quetzales"), t)
+    t = re.sub(r"\b1 hora\b", "una hora", t)
+    t = re.sub(r"\b1 de (?=" + "|".join(MESES) + ")", "primero de ", t)
+    t = re.sub(r"\b(\d+) (?=minutos)", lambda m: _corto(int(m.group(1))) + " ", t)
+    t = re.sub(r"\b\d+\b", lambda m: en_palabras(int(m.group(0))), t)
+    t = re.sub(r":\s*\n•\s*", ": ", t)
+    t = re.sub(r"\s*\n\s*•?\s*", "\n", t)
+    t = re.sub(r"([^.?!:,])\n", r"\1. ", t).replace("\n", " ")
+    return re.sub(r"\s+", " ", t.replace("*", "").replace("_", "").replace("•", "")).strip()
+
+
 def en_demo(numero):
     return numero in _demos
 
 
 def atender_demo(numero, texto, tipo="text", por_audio=False):
     """Devuelve None si el mensaje NO es de la demo (contesta el agente normal).
-    Si es de la demo devuelve {"texto": ..., "termino": True/False}."""
+    Si es de la demo devuelve:
+      "texto"    lo que va por escrito
+      "termino"  True si se cerro la demo
+      "hablado"  (solo si mando nota de voz) lo que se dice con voz
+      "resumen"  True si, ademas de la voz, tambien se manda el texto"""
     with _demos_lock:
         orden = normalizar(texto)
         if orden == "demo salon" and not por_audio:
@@ -759,4 +831,11 @@ def atender_demo(numero, texto, tipo="text", por_audio=False):
             salida += f"\n\n_(DEMO: aquí pasaría a la encargada. Motivo: {respuesta['motivo']})_"
         if respuesta["cita"]:
             salida += "\n\n_(DEMO: cita por confirmar, no se guardó)_"
-        return {"texto": salida, "termino": False}
+        hablado = None
+        if por_audio and VOZ_ACTIVA:
+            hablado = texto_hablado(respuesta["texto"])
+            if respuesta["pasar_a_humano"]:
+                hablado += " Nota de la demostración: aquí el chat pasaría a la encargada."
+            if respuesta["cita"]:
+                hablado += " Le dejo también el resumen por escrito."
+        return {"texto": salida, "termino": False, "hablado": hablado, "resumen": bool(respuesta["cita"])}
