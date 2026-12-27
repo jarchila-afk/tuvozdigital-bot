@@ -776,7 +776,23 @@ def procesar(numero, texto, tipo, nombre_perfil=None, con_voz=False):
             print("Salon: fallo la demo, contesta el agente normal:", e, flush=True)
             demo = None
         if demo:
-            enviar_mensaje(numero, demo["texto"] + ("\n\n" + MENU if demo["termino"] else ""))
+            # Nota de voz recibe voz; al confirmar la cita, tambien el resumen escrito.
+            # Si la voz falla, se contesta por escrito.
+            con_audio = False
+            if con_voz and demo.get("hablado"):
+                try:
+                    audio = generar_voz(demo["hablado"])
+                    media_id = subir_audio_whatsapp(audio) if audio else None
+                    con_audio = bool(media_id and llamar_api({
+                        "messaging_product": "whatsapp",
+                        "to": numero,
+                        "type": "audio",
+                        "audio": {"id": media_id},
+                    }))
+                except Exception as e:
+                    print("Salon: fallo la voz, se contesta por escrito:", e, flush=True)
+            if not con_audio or demo.get("resumen"):
+                enviar_mensaje(numero, demo["texto"] + ("\n\n" + MENU if demo["termino"] else ""))
             return
 
     estado = estado_clientes.get(numero)
@@ -943,7 +959,7 @@ def atender_mensaje(msg_id, numero, texto, tipo, nombre_perfil, media_id=None):
             if not transcrito:
                 # En la demo del salon contesta Valeria, de usted y por escrito
                 if salon is not None and numero == ADMIN_NUMBER and salon.en_demo(numero):
-                    enviar_mensaje(numero, salon.NO_ESCUCHE)
+                    responder(numero, salon.NO_ESCUCHE, con_voz=True)
                     return
                 # No se entendio: un solo mensaje corto al cliente (con voz)
                 responder(numero, NO_TE_ESCUCHE, con_voz=True)
