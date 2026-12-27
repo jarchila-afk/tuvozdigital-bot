@@ -18,6 +18,13 @@ try:
 except Exception:  # si no esta instalado, el bot sigue funcionando sin memoria
     psycopg2 = None
 
+try:
+    import salon  # demo "salon de belleza" (Valeria)
+    salon.atender_demo, salon.en_demo, salon.NO_ESCUCHE  # revisa que este completo
+except Exception as e:  # si salon.py falla o no esta, el bot sigue igual que siempre
+    print("Salon: no se pudo cargar salon.py:", e, flush=True)
+    salon = None
+
 app = Flask(__name__)
 
 # Token de verificacion del webhook (el mismo que ya esta en Meta, NO cambiar)
@@ -760,6 +767,18 @@ def procesar(numero, texto, tipo, nombre_perfil=None, con_voz=False):
         reenviar_desde_admin(texto)
         return
 
+    # Demo del salon: SOLO el numero de Jaime. Se activa con "demo salon" y se
+    # sale con "salir demo". No usa la memoria de clientes.
+    if salon is not None and ADMIN_NUMBER and numero == ADMIN_NUMBER:
+        try:
+            demo = salon.atender_demo(numero, texto, tipo, por_audio=con_voz)
+        except Exception as e:
+            print("Salon: fallo la demo, contesta el agente normal:", e, flush=True)
+            demo = None
+        if demo:
+            enviar_mensaje(numero, demo["texto"] + ("\n\n" + MENU if demo["termino"] else ""))
+            return
+
     estado = estado_clientes.get(numero)
 
     # ---- Memoria: leer lo que sabemos (solo para ayudar, no para contestar) ----
@@ -922,6 +941,10 @@ def atender_mensaje(msg_id, numero, texto, tipo, nombre_perfil, media_id=None):
                 if datos:
                     transcrito = transcribir_audio(datos, tipo_audio)
             if not transcrito:
+                # En la demo del salon contesta Valeria, de usted y por escrito
+                if salon is not None and numero == ADMIN_NUMBER and salon.en_demo(numero):
+                    enviar_mensaje(numero, salon.NO_ESCUCHE)
+                    return
                 # No se entendio: un solo mensaje corto al cliente (con voz)
                 responder(numero, NO_TE_ESCUCHE, con_voz=True)
                 if estado_clientes.get(numero) == "con_asesor":
