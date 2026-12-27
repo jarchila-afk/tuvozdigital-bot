@@ -197,13 +197,20 @@ INTENCIONES_REGLAS = [
     ("gracias", r"\bgracias\b"),
     ("saludo", r"\bhola\b|\bbuen[oa]s\b|\bbuen dia\b"),
 ]
+# Asi empieza una pregunta (los audios convertidos a texto a veces no traen signos)
+PREGUNTA = (r"(y |oiga |disculpe |una pregunta )*(que|cual|cuales|como|cuando|cuanto|cuantos|donde|quien|"
+            r"tienen?|hay|hacen|aceptan|puedo|pueden|se puede|usan|dan|venden)\b")
+# Preguntas sobre los mismos horarios ofrecidos: ahi si se repiten
+SOBRE_HORARIOS = r"\bhoras?\b|\bhorario|\bopcion|\brepit|\brepet|\bme dijo\b|\bcuales eran\b|\bcomo dijo\b"
+
 INTENCIONES_VALIDAS = {n for n, _ in INTENCIONES_REGLAS} | {"agendar", "otro"}
 
 
 def detectar_servicios(t):
     """Devuelve (servicios de la lista, corte sin definir, pide algo que no tenemos)."""
     corte = re.search(r"\bcort(e|es|ar|arme|arse|arle)\b|\brecort|\bpelo\b|\bcabello\b", t)
-    barba = re.search(r"\bbarba|\bafeit", t)
+    # "barva", "varba": asi lo escribe a veces el audio convertido a texto
+    barba = re.search(r"\b[bv]ar[bv]a|\bafeit", t) and not re.search(r"\b(sin|no quiero( la)?) [bv]ar[bv]a|\bbarba no\b", t)
     nino = re.search(r"\bnin(o|os|ito)\b|\bnene\b", t)
     hombre = re.search(r"\bcaballero|\bhombre|\besposo|\bmarido|\bnovio|\bpapa\b", t)
     mujer = re.search(r"\bnin(a|as|ita)\b|\bdamas?\b|\bmujer|\bsenora|\besposa\b", t)
@@ -303,6 +310,8 @@ def entender_con_reglas(texto, estado, hoy):
         "nino": bool(re.search(r"\bnin(o|os|ito)\b|\bnene\b", t)),
         "fecha": detectar_fecha(t, hoy), "franja": franja, "hora": hora,
         "eleccion": eleccion, "frase": "",
+        "pregunta": bool("?" in (texto or "") or re.match(PREGUNTA, t)),
+        "niega": bool(re.search(r"\b(no quiero|en vez|en lugar|ya no|mejor no|sin)\b", t)),
         "si": bool(re.match(r"(si|sii+|claro|dale|esta bien|perfecto|ok|okey|bueno|de acuerdo)\b", t)),
     }
 
@@ -318,7 +327,8 @@ INSTRUCCIONES_IA = (
     '"intencion": una de ' + json.dumps(sorted(INTENCIONES_VALIDAS)) + "\n"
     '"servicios": lista de lo que SÍ quiere, usando solo ' + json.dumps(list(SERVICIOS)) +
     ', "corte_sin_definir" (corte sin decir si es de caballero o de niño) u "otro" '
-    "(cualquier otro servicio, incluido corte de dama o de niña). Corte y barba juntos es corte_barba.\n"
+    "(cualquier otro servicio, incluido corte de dama o de niña). Corte y barba juntos es corte_barba. "
+    "Pon SOLO los que nombra ESTE mensaje, nunca copies los del contexto. Si no nombra ninguno, lista vacía.\n"
     '"dia": "hoy", "manana", "pasado manana", ' + ", ".join(f'"{d}"' for d in DIAS) + " o null\n"
     '"franja": "manana", "tarde" o null\n'
     '"frase": una frase cálida de máximo 8 palabras, de usted, que muestre que la escuchó. '
@@ -377,14 +387,18 @@ def consultar_ia(texto, estado):
         return None
 
 
-def sumar_ia(d, ia, hoy):
+def sumar_ia(d, ia, hoy, ya_elegidos=()):
     """Junta lo que entendio la IA con las reglas. Solo acepta valores conocidos."""
     if not ia:
         return d
+    ya_elegidos = list(ya_elegidos)
     lista = ia.get("servicios")
     lista = [s for s in lista if isinstance(s, str)] if isinstance(lista, list) else []
     conocidos = list(dict.fromkeys(s for s in lista if s in SERVICIOS))[:2]
-    if conocidos:
+    # Si el cliente nombro el servicio con claridad, mandan sus palabras y no la IA.
+    # La IA solo decide cuando no lo nombro claro, o cuando dijo "no quiero...".
+    # Si la IA solo repite el servicio anterior, no aporta nada nuevo.
+    if conocidos and conocidos != ya_elegidos and (not d["servicios"] or d["niega"]):
         d["servicios"], d["corte_sin_definir"] = conocidos, False
     elif "corte_sin_definir" in lista and not d["servicios"]:
         d["corte_sin_definir"] = True
@@ -576,16 +590,20 @@ def _conversar(texto, estado, ahora):
             "_(horario DEMO)_. ¿A nombre de quién le anoto la cita?")
 
     if estado["hora"] and not estado["cerrada"] and not hay_pedido and i is None and not d["hora"]:
-        nombre = None if d["si"] else detectar_nombre(texto)
+        nombre = None if d["si"] or d["pregunta"] else detectar_nombre(texto)
         if nombre:
             return confirmar_cita(estado, nombre)
+        if d["pregunta"] and not re.search(SOBRE_HORARIOS, d["t"]):
+            return a_humano("pregunta algo que Valeria no sabe")
         return crear_respuesta("pedir_nombre", "Con gusto. ¿Me regala su nombre para anotar la cita?")
 
     if estado["cerrada"] and not hay_pedido and (i in ("gracias", "despedida") or (i is None and d["si"])):
         return crear_respuesta("cierre", f"Gracias a usted, {estado['nombre'].split()[0]}. Será un gusto atenderle en {SALON}.")
 
     # --- Aqui ayuda la IA; si falla, siguen las reglas ---
-    d = sumar_ia(d, consultar_ia(texto, estado), ahora.date())
+    solo_dijo_ok = estado["ofrecidos"] and d["si"] and len(d["t"].split()) <= 2 and not hay_pedido
+    ia = None if solo_dijo_ok else consultar_ia(texto, estado)
+    d = sumar_ia(d, ia, ahora.date(), estado["servicios"])
     i = d["intencion"]
     antes = saludo or (d["frase"] + " " if d["frase"] else "")
 
@@ -601,6 +619,18 @@ def _conversar(texto, estado, ahora):
     if estado["pregunte_corte"] and not d["servicios"] and (d["hombre"] or d["nino"]):
         d["servicios"] = ["corte_nino" if d["nino"] else "corte_caballero"]
         d["corte_sin_definir"] = False
+
+    # Cambia el servicio refiriendose al anterior: "¿y con barba?", "¿y para niño?"
+    actual = estado["servicios"]
+    if not estado["cerrada"]:
+        if (actual in (["corte_caballero"], ["corte_barba"]) and d["servicios"] == ["barba"]
+                and re.search(r"\b(con|tambien|mas|agreg\w*)( la)? [bv]ar[bv]a|\b[bv]ar[bv]a tambien", d["t"])):
+            d["servicios"] = ["corte_barba"]
+        elif not d["servicios"] and d["nino"] and actual in (["corte_caballero"], ["corte_barba"]):
+            d["servicios"] = ["corte_nino"]
+        elif not d["servicios"] and d["hombre"] and actual == ["corte_nino"]:
+            d["servicios"] = ["corte_caballero"]
+    cambio = bool(actual and d["servicios"] and d["servicios"] != actual and not estado["cerrada"])
 
     # Guardar lo nuevo
     if d["servicios"]:
@@ -644,6 +674,25 @@ def _conversar(texto, estado, ahora):
 
     # Ya hay servicio
     if estado["servicios"] and not estado["cerrada"]:
+        # Primero lo NUEVO que pide el cliente; la pregunta de horarios va de ultimo
+        if cambio:
+            return dar_precio_y_horarios(estado, ahora, "Con mucho gusto.")
+        es_corte = any(c.startswith("corte") for c in estado["servicios"])
+        if d["corte_sin_definir"] and not es_corte:
+            estado["pregunte_corte"] = True
+            return crear_respuesta("pregunta", "Con gusto le ayudo con el corte. ¿Es para caballero o para niño?")
+        if d["depilacion"] and "depilacion_media_pierna" not in estado["servicios"] and not d["servicios"]:
+            estado["servicios"], estado["ofrecidos"], estado["hora"] = ["depilacion_media_pierna"], [], None
+            return dar_precio_y_horarios(estado, ahora, "Con mucho gusto.")
+        if i == "recomendar" and not d["servicios"]:
+            otros = [c for c in ("corte_barba", "corte_nino", "depilacion_media_pierna") if c not in estado["servicios"]]
+            estado["sugeridos"] = otros[:2]
+            return crear_respuesta("recomendacion", texto_recomendacion(otros) + " ¿Cuál le gustaría?")
+        sin_datos = not (d["servicios"] or d["fecha"] or d["hora"] or d["franja"] or d["eleccion"])
+        if (sin_datos and i in (None, "otro", "agendar") and not re.search(SOBRE_HORARIOS, d["t"])
+                and not d["si"] and not d["corte_sin_definir"]
+                and (d["pregunta"] or (i == "otro" and len(d["t"].split()) >= 4))):
+            return a_humano("pregunta algo que Valeria no sabe")
         if i == "caro":
             return dar_precio_y_horarios(estado, ahora, "Entiendo, y vale la pena.")
         if d["hora"] and estado["ofrecidos"] and d["hora"] not in estado["ofrecidos"] and not d["servicios"]:
@@ -656,7 +705,10 @@ def _conversar(texto, estado, ahora):
         if d["fecha"] and estado["precio_dado"] and i != "precio" and not falta_dato(estado["servicios"]):
             return ofrecer(estado, ahora, "Con mucho gusto.")
         if estado["ofrecidos"] and not d["servicios"] and i != "precio":
-            return crear_respuesta("precio_horario", "Con mucho gusto. " + pregunta_horarios(estado))
+            # No dijo nada claro: aqui si se repite la eleccion de horario
+            nombres = " y ".join(con_articulo(c) for c in estado["servicios"])
+            pregunta = pregunta_horarios(estado).replace("¿Le", "¿le", 1)
+            return crear_respuesta("precio_horario", f"Para {nombres}, {pregunta}")
         if estado["fecha"] or i == "precio" or falta_dato(estado["servicios"]):
             return dar_precio_y_horarios(estado, ahora, antes.strip())
         # Dijo el servicio, pero no el dia
