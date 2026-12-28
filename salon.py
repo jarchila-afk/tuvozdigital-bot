@@ -662,7 +662,7 @@ def estado_nuevo():
             "ofrecidos": [], "hora": None, "nombre": None, "cerrada": False,
             "pregunte_corte": False, "pregunte_unas": False, "precio_dado": False,
             "junto_con": [], "faltan_unas": False, "quiere_precio": False,
-            "no_entendi": 0, "horas_rechazadas": 0}
+            "no_entendi": 0, "horas_rechazadas": 0, "recien_confirmada": False}
 
 
 def preparar_horarios(estado, ahora):
@@ -714,11 +714,87 @@ def dar_precio_y_horarios(estado, ahora, antes=""):
     return ofrecer(estado, ahora, antes)
 
 
-def detectar_nombre(texto):
-    n = re.sub(r"^\W*(a nombre de|mi nombre es|me llamo|soy|es para|para)\s+", "", texto.strip(), flags=re.I)
-    n = n.strip(" .,!")
-    if re.fullmatch(r"[^\W\d_]+( [^\W\d_]+){0,3}", n) and len(n) > 1:
-        return n.title()
+# ---------- El nombre para la cita ----------
+
+PIDE_NOMBRE = "¿Me da su nombre y apellido para anotar la cita?"
+AVISO_NOMBRE = "Si su nombre no quedó bien, escríbamelo y lo corrijo."
+
+# Cortesias que no son parte del nombre: "Jaime, por favor" -> "Jaime"
+CORTESIA = (r"(?:por ?favor(?:cito)?|porfa|(?:muchas |mil |muchísimas )?gracias|muy amable|con (?:mucho )?gusto|"
+            r"señorita|seño|disculpe|perd[oó]n|hola|buen[oa]s(?: d[ií]as| tardes| noches)?|s[ií]|claro(?: que s[ií])?|ok|okey|no)")
+ANTES_DEL_NOMBRE = (r"(?:(?:a|al|con el) nombre de|(?:mi|el|su) nombre (?:correcto )?es|nombre|me llamo|se llama|"
+                    r"se escribe|soy|es para|para|es)")
+FAMILIAR = r"(?:mi (?:espos[oa]|hij[oa]|mam[aá]|pap[aá]|herman[oa]|novi[oa]|marido|señora) )"
+# Si trae una de estas palabras, no es un nombre
+NO_ES_NOMBRE = set((
+    "si no ok okey oki vale bien bueno buena buenas buenos perfecto excelente listo lista claro genial super correcto "
+    "exacto entendido recibido enterada enterado gracias favor hola adios bendiciones amen igualmente saludos feliz "
+    "hasta luego nos vemos ahi alli aqui alla ya eso esa ese esta este es son muy mucho muchas todo nada mas menos que "
+    "como cuando donde quien cual cuanto quiero quisiera quiere necesito puede puedo tengo tiene voy hacer dar me le lo "
+    "te se mi su yo usted ella mismo misma nombre apellido cita mal equivocado equivocada corrija cambie cambiar el un una "
+    "para con por pero porque sin otra otro mejor despues manana hoy tarde noche dia hora horario espere momento "
+    "alergica alergico embarazada amigo amiga senorita").split())
+# Nombres y apellidos que se confunden con un servicio o con una palabra: Carolina ("caro"), Barbara ("barba")...
+NOMBRES_CONFUSOS = r"\b(carol\w*|barbara)\b"
+APELLIDOS_CONFUSOS = r"\b(cortes|cortez|domingo|barba)\b"  # solo con nombre completo
+
+
+def leer_nombre(texto):
+    """Devuelve (nombre o None, True si dijo "mi nombre es..." o parecido)."""
+    n = " ".join((texto or "").split()).strip(" .,;:!¡\"'")
+    # "no es Amy, es Jaime": vale lo ultimo que dijo
+    frases = list(re.finditer(rf"\b{ANTES_DEL_NOMBRE}[\s:,]+", n, flags=re.I))
+    explicito = bool(frases)
+    if explicito:
+        if re.search(r"\bno\s+$", n[:frases[-1].start()], flags=re.I):  # "no me llamo Amy"
+            return None, True
+        n = n[frases[-1].end():]
+    antes = None
+    while antes != n:
+        antes = n
+        n = re.sub(rf"^{CORTESIA}[\s,.;:!]+", "", n, flags=re.I)
+        n = re.sub(rf"[\s,.;:!]+(?!no$){CORTESIA}$", "", n, flags=re.I).strip(" .,;:!¡\"'")
+    n = re.sub(rf"^{FAMILIAR}", "", n, flags=re.I)
+    if len(n) < 2 or not re.fullmatch(r"[^\W\d_]+([ '-][^\W\d_]+){0,5}", n):
+        return None, explicito
+    if NO_ES_NOMBRE & set(normalizar(n).split()):
+        return None, explicito
+    n = re.sub(r"(?<= )(De|Del|La|Las|Los|Y)(?= )", lambda m: m.group(0).lower(), n.title())
+    return n, explicito
+
+
+def nombre_en(texto, estado, d, hoy):
+    """El nombre, solo si el mensaje es de verdad un nombre y no otro pedido."""
+    nombre, explicito = leer_nombre(texto)
+    if not nombre or (d["pregunta"] and not explicito):
+        return None
+    resto = re.sub(NOMBRES_CONFUSOS, " ", normalizar(nombre))
+    if explicito or len(nombre.split()) > 1:
+        resto = re.sub(APELLIDOS_CONFUSOS, " ", resto)
+    e = entender_con_reglas(resto, estado, hoy)
+    if (e["servicios"] or e["corte_sin_definir"] or e["unas_sin_definir"] or e["otro_servicio"] or e["depilacion"]
+            or e["fecha"] or e["hora"] or e["eleccion"] or e["franja"] or e["intencion"]):
+        return None
+    return nombre
+
+
+def detectar_correccion(texto, estado, d, hoy):
+    """Despues del resumen: devuelve la respuesta si corrige su nombre, o None si habla de otra cosa."""
+    recien = estado["recien_confirmada"]
+    estado["recien_confirmada"] = False
+    fuerte = re.search(r"\bnombre\b|\bme llamo\b|\bse llama\b", d["t"])
+    if not recien and not fuerte:
+        return None
+    nombre = nombre_en(texto, estado, d, hoy)
+    if nombre:
+        return confirmar_cita(estado, nombre, corregido=True)
+    primero = re.escape(normalizar(estado["nombre"]).split()[0])
+    esta_mal = re.search(r"\bmal\b|\bequivoc|\bcorr[ei]|\bcambi|\bno (es|era|me llamo|se llama)\b", d["t"])
+    if (fuerte and esta_mal) or re.search(rf"\bno (es|soy|me llamo) {primero}\b|\b{primero} no\b", d["t"]):
+        estado["recien_confirmada"] = True
+        return crear_respuesta("pedir_nombre", "Disculpe, con gusto lo corrijo. ¿Me escribe su nombre y apellido?")
+    if d["intencion"] == "gracias":
+        estado["recien_confirmada"] = recien
     return None
 
 
@@ -746,20 +822,26 @@ def _conversar(texto, estado, ahora):
     if i == "humano":
         return a_humano("pidió hablar con una persona", saludo.strip(), frase=FRASE_PASAR_ENCARGADA)
 
+    if estado["cerrada"]:
+        correccion = detectar_correccion(texto, estado, d, ahora.date())
+        if correccion:
+            return correccion
+    elif estado["hora"]:
+        nombre = nombre_en(texto, estado, d, ahora.date())
+        if nombre:
+            return confirmar_cita(estado, nombre)
+
     if d["eleccion"] and not hay_pedido and i in (None, "gracias", "saludo") and not estado["cerrada"]:
         estado["hora"] = d["eleccion"]
         return crear_respuesta(
             "pedir_nombre",
             f"¡Excelente! El {fecha_bonita(estado['fecha'])} a las {hora_bonita(estado['hora'])} "
-            "_(horario DEMO)_. ¿A nombre de quién le anoto la cita?")
+            f"_(horario DEMO)_. {PIDE_NOMBRE}")
 
     if estado["hora"] and not estado["cerrada"] and not hay_pedido and i is None and not d["hora"]:
-        nombre = None if d["si"] or d["pregunta"] else detectar_nombre(texto)
-        if nombre:
-            return confirmar_cita(estado, nombre)
         if d["pregunta"] and not re.search(SOBRE_HORARIOS, d["t"]):
             return a_humano("pregunta algo que Valeria no sabe")
-        return crear_respuesta("pedir_nombre", "Con gusto. ¿Me regala su nombre para anotar la cita?")
+        return crear_respuesta("pedir_nombre", f"Con gusto. {PIDE_NOMBRE}")
 
     if estado["cerrada"] and not hay_pedido and (i in ("gracias", "despedida") or (i is None and d["si"])):
         return crear_respuesta("cierre", f"Gracias a usted, {estado['nombre'].split()[0]}. Será un gusto atenderle en {SALON}.")
@@ -938,10 +1020,10 @@ def _conversar(texto, estado, ahora):
     return crear_respuesta("pregunta", "Disculpe, quiero ayudarle bien. ¿Busca corte, color, uñas, depilación o maquillaje?")
 
 
-def confirmar_cita(estado, nombre):
+def confirmar_cita(estado, nombre, corregido=False):
     """Resume la cita. Queda POR CONFIRMAR; guardarla y avisar es el Paso 3."""
     quien = colaboradora_para(estado["servicios"])
-    estado["nombre"], estado["cerrada"] = nombre, True
+    estado["nombre"], estado["cerrada"], estado["recien_confirmada"] = nombre, True, True
     detalle = juntar(f"{SERVICIOS[s]['nombre']} ({precio_escrito(s)}){marca_demo(s)}" for s in estado["servicios"])
     cita = {
         "nombre": nombre, "servicios": list(estado["servicios"]), "fecha": estado["fecha"].isoformat(),
@@ -949,11 +1031,11 @@ def confirmar_cita(estado, nombre):
     }
     return crear_respuesta(
         "confirmacion",
-        f"Perfecto, {nombre}. Le anoté:\n"
+        (f"Listo, ya lo corregí, {nombre}. Le anoté:\n" if corregido else f"Perfecto, {nombre}. Le anoté:\n") +
         f"• {detalle}\n"
         f"• {mayuscula(fecha_bonita(estado['fecha']))}, {hora_bonita(estado['hora'])} _(horario DEMO)_\n"
         f"• Le atiende: {quien['nombre']} _(DEMO)_\n\n"
-        "La encargada se la confirma por aquí mismo.",
+        "La encargada se la confirma por aquí mismo. " + AVISO_NOMBRE,
         cita=cita)
 
 
