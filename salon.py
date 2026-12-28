@@ -37,7 +37,7 @@ SERVICIOS = {
     "barba": {
         "nombre": "Barba",
         "precio": 75,
-        "minutos": PENDIENTE,
+        "minutos": 30,  # duracion de EJEMPLO
         "beneficio": "le deja el rostro arreglado y con mejor presencia",
     },
     "corte_nino": {
@@ -55,10 +55,66 @@ SERVICIOS = {
     "depilacion_media_pierna": {
         "nombre": "Depilación de media pierna",
         "precio": 100,
-        "minutos": PENDIENTE,
+        "minutos": 30,  # duracion de EJEMPLO
         "beneficio": "le deja la piel suave y lista para lucir",
     },
+    # ----- De aqui para abajo: precios y duraciones de EJEMPLO -----
+    # "precio_demo": True escribe "(precio DEMO)" y dice "precio de demostracion".
+    # "desde": True es un precio que cambia segun el largo del cabello.
+    "corte_dama": {
+        "nombre": "Corte de dama", "precio": 125, "minutos": 45, "precio_demo": True,
+        "beneficio": "le da forma y movimiento a su cabello",
+    },
+    "corte_nina": {
+        "nombre": "Corte de niña", "precio": 80, "minutos": 45, "precio_demo": True,
+        "beneficio": "su niña queda linda y bien peinadita",
+    },
+    "tinte": {
+        "nombre": "Tinte", "precio": 350, "minutos": 90, "precio_demo": True, "desde": True,
+        "beneficio": "le renueva el color y le da brillo a su cabello",
+    },
+    "mechas": {
+        "nombre": "Rayitos o mechas", "precio": 450, "minutos": 180, "precio_demo": True, "desde": True,
+        "articulo": "los", "plural": True,
+        "beneficio": "le dan luz a su rostro",
+    },
+    "alisado": {
+        "nombre": "Alisado", "precio": 700, "minutos": 180, "precio_demo": True, "desde": True,
+        "beneficio": "le deja el cabello liso y fácil de peinar",
+    },
+    "planchado": {
+        "nombre": "Planchado", "precio": 65, "minutos": 45, "precio_demo": True,
+        "beneficio": "sale con el cabello liso y arreglado",
+    },
+    "manicura": {
+        "nombre": "Manicura", "precio": 100, "minutos": 45, "precio_demo": True,
+        "beneficio": "le deja las manos cuidadas y bonitas",
+    },
+    "pedicura": {
+        "nombre": "Pedicura", "precio": 125, "minutos": 60, "precio_demo": True,
+        "beneficio": "le deja los pies descansados y bien cuidados",
+    },
+    "acrilicas": {
+        "nombre": "Uñas acrílicas", "precio": 225, "minutos": 90, "precio_demo": True,
+        "articulo": "las", "plural": True,
+        "beneficio": "le dan el largo y la forma que le gusten",
+    },
+    "gelish": {
+        "nombre": "Gelish", "precio": 125, "minutos": 60, "precio_demo": True,
+        "beneficio": "le deja las uñas con color y brillo",
+    },
+    "cejas": {
+        "nombre": "Depilación de cejas", "precio": 60, "minutos": 30, "precio_demo": True,
+        "beneficio": "le define la mirada",
+    },
+    "maquillaje": {
+        "nombre": "Maquillaje", "precio": 275, "minutos": 60, "precio_demo": True,
+        "beneficio": "sale lista para su evento",
+    },
 }
+ARTICULO_EL = {"tinte", "alisado", "planchado", "gelish", "maquillaje"}
+SERVICIOS_UNAS = {"manicura", "gelish", "acrilicas"}
+MAX_SERVICIOS = 4  # en una misma cita
 
 
 # ---------- 3. Colaboradoras ----------
@@ -76,7 +132,7 @@ COLABORADORAS = [
     {
         "nombre": "EJEMPLO 2",
         "es_ejemplo": True,
-        "servicios": ["depilacion_media_pierna"],
+        "servicios": list(SERVICIOS),  # en la demo hace de todo
     },
 ]
 
@@ -179,10 +235,16 @@ def normalizar(texto):
 
 # Servicios de salon que NO estan en la lista: no se inventa precio, pasa a humano
 OTROS_SERVICIOS = (
-    r"\btinte|\btenir|\bcolor|\bmechas|\bbalayage|\brayitos|\bunas\b|\bmanicur|\bpedicur|"
-    r"\bkeratin|\balisa|\bplanchad|\bpeinad|\bmaquill|\bfacial|\bcejas?\b|\bpestan|\bmasaj|"
+    r"\bbalayage|\bbabylight|\bdecolora|\bkeratin|\bpeinad|\bfacial|\bpestan|\bmasaj|"
+    r"\bhenna|\blaminad|\bmicropigm|\bmicroblad|"
     r"\btratamiento|\bpermanente|\bsecado|\bblower|\bbotox|\bextension|\btrenza|\bbigote|"
     r"\baxila|\bbikini|\bpierna (completa|entera)|\bbrazos?\b"
+)
+
+# La frase de la IA tampoco puede nombrar estos (los nombra este archivo)
+SERVICIOS_DEMO = (
+    r"\btinte|\btenir|\bcolor|\bmechas|\brayitos|\bunas\b|\bmanicur|\bpedicur|\balis|\bplancha|"
+    r"\bmaquill|\bcejas?\b|\bacril|\bgel"
 )
 
 INTENCIONES_REGLAS = [
@@ -207,33 +269,79 @@ SOBRE_HORARIOS = r"\bhoras?\b|\bhorario|\bopcion|\brepit|\brepet|\bme dijo\b|\bc
 INTENCIONES_VALIDAS = {n for n, _ in INTENCIONES_REGLAS} | {"agendar", "otro"}
 
 
-def detectar_servicios(t):
-    """Devuelve (servicios de la lista, corte sin definir, pide algo que no tenemos)."""
-    corte = re.search(r"\bcort(e|es|ar|arme|arse|arle)\b|\brecort|\bpelo\b|\bcabello\b", t)
+# Para quien es
+NINO = r"\bnin(o|os|ito|itos)\b|\bnenes?\b"
+NINA = r"\bnin(a|as|ita|itas)\b|\bnenas?\b"
+HOMBRE = r"\bcaballero|\bhombre|\besposo|\bmarido|\bnovio|\bpapa\b"
+DAMA = r"\bdamas?\b|\bmujer|\bfemenin|\bsenoras?\b|\besposa\b"
+# Personas que la IA si puede interpretar ("corte para mi abuelo")
+OTRA_PERSONA = r"\babuel|\bsenor|\bhij|\bniet|\bvaron|\bjoven|\bmuchach|\bpatoj|\bherman|\bmama\b|\bti[oa]\b|\bamig"
+
+
+def dice_unas(t, texto):
+    """'uñas' (no confundir con 'unas 3 horas')."""
+    original = unicodedata.normalize("NFC", (texto or "").lower())
+    return bool(re.search(r"\buñas?\b", original) or t == "unas"
+                or re.search(r"\b(las|mis|sus|arreglo de|corte de|hacerme|pintarme|arreglarme) unas\b(?! \d)", t))
+
+
+def detectar_servicios(t, texto=""):
+    """Devuelve (servicios de la lista, corte sin definir, pide algo que no tenemos, unas sin definir)."""
+    # "no quiero tinte", "sin barba": eso no lo esta pidiendo
+    t = re.sub(r"\b(ya no quiero|no quiero|ya no|en vez del?|en lugar del?|sin) "
+               r"((el|la|los|las|un|una) )?\w+( de (dama|mujer|caballero|hombre|nin[oa]|cejas|unas))?", " ", t)
+    unas = dice_unas(t, texto)
+    acrilicas = re.search(r"\bacril", t)
+    gelish = re.search(r"\b[gyj]h?el+i(sh|ch|s|x)\b", t)
+    manicura = re.search(r"\bmanicur", t) and not re.search(r"\bmanicur\w* (con|en|de) (esmalte )?[gyj]h?el", t)
+    pedicura = re.search(r"\bpedicur", t)
+    de_unas = bool(unas or acrilicas or gelish or manicura or pedicura or re.search(r"\besmalte", t))
+    cejas = re.search(r"\bcejas?\b", t)
+    tinte = re.search(r"\btintes?\b|\btenir", t) or (not de_unas and re.search(r"\bcolor(es|acion)?\b", t))
+    mechas = re.search(r"\bmechas?\b|\brayitos?\b", t)
+    alisado = re.search(r"\balis(ad|ar)", t)
+    planchado = re.search(r"\bplanchad|\bplanchar", t)
+    maquillaje = re.search(r"\bmaquill", t)
+    otro = bool(re.search(OTROS_SERVICIOS, t))
+    # Parecidos, pero con otro precio: los confirma la encargada
+    if tinte and re.search(r"\bcejas?\b|\btinte (de|para) (la |mi )?barba", t):
+        otro = True
+    if (tinte or mechas or de_unas) and re.search(r"\bretir(o|ar)|\brellen|\bretoque|\bremov|\bremocion|\bquitar", t):
+        otro = True
+    if maquillaje and re.search(r"\bnovia\b|\bquinceaner", t):
+        otro = True
+
+    corte = re.search(r"\bcort(e|es|ar|arme|arse|arle)\b|\brecort", re.sub(r"\bcort\w+ (de |las |mis )*(unas|cejas?|cuticulas?)\b", " ", t))
+    if not corte and not (tinte or mechas or alisado or planchado or otro):
+        corte = re.search(r"\bpelo\b|\bcabello\b", t)
     # "barva", "varba": asi lo escribe a veces el audio convertido a texto
-    barba = re.search(r"\b[bv]ar[bv]a|\bafeit", t) and not re.search(r"\b(sin|no quiero( la)?) [bv]ar[bv]a|\bbarba no\b", t)
-    nino = re.search(r"\bnin(o|os|ito)\b|\bnene\b", t)
-    hombre = re.search(r"\bcaballero|\bhombre|\besposo|\bmarido|\bnovio|\bpapa\b", t)
-    mujer = re.search(r"\bnin(a|as|ita)\b|\bdamas?\b|\bmujer|\bsenora|\besposa\b", t)
-    lista, sin_definir = [], False
-    otro = bool(re.search(OTROS_SERVICIOS, t)) or bool(corte and mujer)
-    if corte and nino:
-        lista.append("corte_nino")
+    barba = re.search(r"\b[bv]ar[bv]a|\bafeit", t) and not re.search(r"\bbarba no\b", t)
+    nino, nina = re.search(NINO, t), re.search(NINA, t)
+    hombre, dama = re.search(HOMBRE, t), re.search(DAMA, t)
+    pedidos, sin_definir = set(), False
+    if corte and (nino or nina or dama):
+        pedidos |= {c for c, si in (("corte_nino", nino), ("corte_nina", nina), ("corte_dama", dama)) if si}
         if barba:
-            lista.append("corte_barba" if hombre else "barba")
+            pedidos.add("corte_barba" if hombre else "barba")
         elif hombre:
-            lista.append("corte_caballero")
+            pedidos.add("corte_caballero")
     elif corte and barba:
-        lista.append("corte_barba")
+        pedidos.add("corte_barba")
     elif barba:
-        lista.append("barba")
+        pedidos.add("barba")
     elif corte and hombre:
-        lista.append("corte_caballero")
-    elif corte and not mujer:
+        pedidos.add("corte_caballero")
+    elif corte:
         sin_definir = True
     if re.search(r"\bmedia pierna|\bmedias piernas", t):
-        lista.append("depilacion_media_pierna")
-    return lista[:2], sin_definir, otro
+        pedidos.add("depilacion_media_pierna")
+    pedidos |= {c for c, si in (("tinte", tinte), ("mechas", mechas), ("alisado", alisado),
+                                ("planchado", planchado), ("manicura", manicura), ("pedicura", pedicura),
+                                ("acrilicas", acrilicas), ("gelish", gelish), ("cejas", cejas),
+                                ("maquillaje", maquillaje)) if si}
+    unas_sin_definir = bool(unas and not pedidos & (SERVICIOS_UNAS | {"pedicura"}))
+    orden = ["corte_nino", "corte_caballero"] + [c for c in SERVICIOS if c not in ("corte_nino", "corte_caballero")]
+    return [c for c in orden if c in pedidos][:MAX_SERVICIOS], sin_definir, otro, unas_sin_definir
 
 
 def detectar_fecha(t, hoy):
@@ -286,7 +394,7 @@ def detectar_hora(t, solo_numero=False):
 
 def entender_con_reglas(texto, estado, hoy):
     t = normalizar(texto)
-    servicios, sin_definir, otro = detectar_servicios(t)
+    servicios, sin_definir, otro, unas_sin_definir = detectar_servicios(t, texto)
     intencion = next((n for n, p in INTENCIONES_REGLAS if re.search(p, t)), None)
     franja = None
     if re.search(r"\btarde\b", t):
@@ -305,10 +413,10 @@ def entender_con_reglas(texto, estado, hoy):
             eleccion = ofrecidos[1]
     return {
         "t": t, "intencion": intencion, "servicios": servicios,
-        "corte_sin_definir": sin_definir, "otro_servicio": otro,
+        "corte_sin_definir": sin_definir, "otro_servicio": otro, "unas_sin_definir": unas_sin_definir,
         "depilacion": bool(re.search(r"\bdepil|\bcera\b", t)),
         "hombre": bool(re.search(r"\besposo|\bmarido|\bnovio|\bcaballero|\bhombre", t)),
-        "nino": bool(re.search(r"\bnin(o|os|ito)\b|\bnene\b", t)),
+        "nino": bool(re.search(NINO, t)), "nina": bool(re.search(NINA, t)), "dama": bool(re.search(DAMA, t)),
         "fecha": detectar_fecha(t, hoy), "franja": franja, "hora": hora,
         "eleccion": eleccion, "frase": "",
         "pregunta": bool("?" in (texto or "") or re.match(PREGUNTA, t)),
@@ -327,8 +435,10 @@ INSTRUCCIONES_IA = (
     "Devuelve SOLO un objeto JSON con estas claves:\n"
     '"intencion": una de ' + json.dumps(sorted(INTENCIONES_VALIDAS)) + "\n"
     '"servicios": lista de lo que SÍ quiere, usando solo ' + json.dumps(list(SERVICIOS)) +
-    ', "corte_sin_definir" (corte sin decir si es de caballero o de niño) u "otro" '
-    "(cualquier otro servicio, incluido corte de dama o de niña). Corte y barba juntos es corte_barba. "
+    ', "corte_sin_definir" (corte sin decir si es de dama, caballero, niño o niña), '
+    '"unas_sin_definir" (uñas sin decir cuál servicio) u "otro" (cualquier otro servicio, por ejemplo '
+    'keratina, balayage, peinado o pestañas). Corte y barba juntos es corte_barba. '
+    '"mechas" es rayitos o mechas y "cejas" es depilación de cejas. '
     "Pon SOLO los que nombra ESTE mensaje, nunca copies los del contexto. Si no nombra ninguno, lista vacía.\n"
     '"dia": "hoy", "manana", "pasado manana", ' + ", ".join(f'"{d}"' for d in DIAS) + " o null\n"
     '"franja": "manana", "tarde" o null\n'
@@ -343,7 +453,7 @@ FRASE_PROHIBIDA = (
     + "|".join(DIAS) + "|" + "|".join(n for n in NUMEROS if n != "una") +
     r"|quince|veinte|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien|mil\b|"
     r"\btu\b|\bte\b|\bti\b|\btus\b|\bvos\b|\bpuedes|\bquieres|\btienes|algo mas|"
-    + OTROS_SERVICIOS
+    + OTROS_SERVICIOS + "|" + SERVICIOS_DEMO
 )
 
 
@@ -395,7 +505,10 @@ def sumar_ia(d, ia, hoy, ya_elegidos=()):
     ya_elegidos = list(ya_elegidos)
     lista = ia.get("servicios")
     lista = [s for s in lista if isinstance(s, str)] if isinstance(lista, list) else []
-    conocidos = list(dict.fromkeys(s for s in lista if s in SERVICIOS))[:2]
+    conocidos = list(dict.fromkeys(s for s in lista if s in SERVICIOS))[:MAX_SERVICIOS]
+    # Si solo dijo "corte" o "uñas", se le pregunta: la IA no adivina
+    if d["unas_sin_definir"] or (d["corte_sin_definir"] and not re.search(OTRA_PERSONA, d["t"])):
+        conocidos = []
     # Si el cliente nombro el servicio con claridad, mandan sus palabras y no la IA.
     # La IA solo decide cuando no lo nombro claro, o cuando dijo "no quiero...".
     # Si la IA solo repite el servicio anterior, no aporta nada nuevo.
@@ -403,7 +516,10 @@ def sumar_ia(d, ia, hoy, ya_elegidos=()):
         d["servicios"], d["corte_sin_definir"] = conocidos, False
     elif "corte_sin_definir" in lista and not d["servicios"]:
         d["corte_sin_definir"] = True
-    if "otro" in lista:
+    if "unas_sin_definir" in lista and not d["servicios"]:
+        d["unas_sin_definir"] = True
+    # Si las reglas ya reconocieron el servicio y la IA solo dice "otro", mandan las reglas
+    if "otro" in lista and (conocidos or not (d["servicios"] or d["corte_sin_definir"] or d["unas_sin_definir"])):
         d["otro_servicio"] = True
     if d["intencion"] is None and ia.get("intencion") in INTENCIONES_VALIDAS:
         d["intencion"] = ia["intencion"]
@@ -431,22 +547,52 @@ def con_articulo(clave, hablado=False):
     if hablado:
         nombre = HABLADO.get(clave, {}).get("nombre", nombre)
     nombre = nombre[0].lower() + nombre[1:]
-    return ("el " if nombre.startswith("corte") else "la ") + nombre
+    el = nombre.startswith("corte") or clave in ARTICULO_EL
+    return SERVICIOS[clave].get("articulo", "el" if el else "la") + " " + nombre
+
+
+def juntar(partes):
+    """'a', 'a y b', 'a, b y c'."""
+    partes = list(partes)
+    return " y ".join([", ".join(partes[:-1]), partes[-1]] if len(partes) > 1 else partes)
+
+
+def tiempo_bonito(minutos):
+    if minutos < 60:
+        return f"{minutos} minutos"
+    horas, resto = divmod(minutos, 60)
+    return (f"{horas} hora" + ("s" if horas > 1 else "")
+            + {0: "", 30: " y media"}.get(resto, f" y {resto} minutos"))
+
+
+def precio_escrito(clave):
+    s = SERVICIOS[clave]
+    return ("desde " if s.get("desde") else "") + f"Q{s['precio']}"
+
+
+def marca_demo(clave):
+    return " _(precio DEMO)_" if SERVICIOS[clave].get("precio_demo") else ""
 
 
 def mayuscula(texto):
     return texto[0].upper() + texto[1:]
 
 
-def texto_precio(clave):
+def texto_precio(clave, corto=False):
     s = SERVICIOS[clave]
     nombre = mayuscula(con_articulo(clave))
+    cuesta, toma = ("cuestan", "toman") if s.get("plural") else ("cuesta", "toma")
     if s["precio"] == PENDIENTE:
         return ""
+    precio = precio_escrito(clave) + marca_demo(clave)
     if s["minutos"] == PENDIENTE:
-        return f"{nombre} cuesta Q{s['precio']} y {s['beneficio']}."
-    tiempo = "1 hora" if s["minutos"] == 60 else f"{s['minutos']} minutos"
-    return f"{nombre} cuesta Q{s['precio']} y toma {tiempo}. {mayuscula(s['beneficio'])}."
+        return f"{nombre} {cuesta} {precio} y {s['beneficio']}."
+    texto = f"{nombre} {cuesta} {precio} y {toma} {tiempo_bonito(s['minutos'])}."
+    if corto:
+        return texto
+    if s.get("desde"):
+        return texto + " El precio cambia según el largo del cabello."
+    return f"{texto} {mayuscula(s['beneficio'])}."
 
 
 def texto_recomendacion(claves):
@@ -514,7 +660,8 @@ def a_humano(motivo, antes="", frase=FRASE_DATO_PENDIENTE):
 def estado_nuevo():
     return {"saludado": False, "servicios": [], "sugeridos": [], "fecha": None, "franja": None,
             "ofrecidos": [], "hora": None, "nombre": None, "cerrada": False,
-            "pregunte_corte": False, "precio_dado": False,
+            "pregunte_corte": False, "pregunte_unas": False, "precio_dado": False,
+            "junto_con": [], "faltan_unas": False, "quiere_precio": False,
             "no_entendi": 0, "horas_rechazadas": 0}
 
 
@@ -534,6 +681,20 @@ def preparar_horarios(estado, ahora):
     return True
 
 
+PREGUNTA_CORTE = "Con gusto le ayudo con el corte. ¿Es para dama, caballero, niño o niña?"
+PREGUNTA_UNAS = "Con gusto le ayudo con sus uñas. ¿Busca manicura, gelish o acrílicas?"
+
+
+def preguntar_cual(estado, d, antes=""):
+    """Solo dijo "corte" o "uñas": pregunta cual, sin olvidar lo demas que pidio."""
+    corte = d["corte_sin_definir"]
+    estado["pregunte_corte"], estado["pregunte_unas"] = corte, not corte
+    estado["faltan_unas"] = corte and d["unas_sin_definir"]
+    estado["junto_con"] = list(d["servicios"])
+    estado["quiere_precio"] = estado["quiere_precio"] or d["intencion"] == "precio"
+    return crear_respuesta("pregunta", antes + (PREGUNTA_CORTE if corte else PREGUNTA_UNAS))
+
+
 def ofrecer(estado, ahora, antes=""):
     if not colaboradora_para(estado["servicios"]):
         return a_humano("no hay una colaboradora para eso", antes)
@@ -544,7 +705,8 @@ def ofrecer(estado, ahora, antes=""):
 
 
 def dar_precio_y_horarios(estado, ahora, antes=""):
-    precios = " ".join(texto_precio(s) for s in estado["servicios"])
+    corto = len(estado["servicios"]) > 2  # muchos servicios: solo precio y tiempo
+    precios = " ".join(texto_precio(s, corto) for s in estado["servicios"])
     antes = (antes + " " + precios).strip()
     estado["precio_dado"] = True
     if falta_dato(estado["servicios"]):
@@ -577,7 +739,8 @@ def _conversar(texto, estado, ahora):
     estado["saludado"] = True
     saludo = f"¡Hola! Soy {AGENTE}, de {SALON}. " if primera else ""
     i = d["intencion"]
-    hay_pedido = bool(d["servicios"] or d["corte_sin_definir"] or d["otro_servicio"] or d["fecha"] or d["depilacion"])
+    hay_pedido = bool(d["servicios"] or d["corte_sin_definir"] or d["otro_servicio"] or d["fecha"] or d["depilacion"]
+                      or d["unas_sin_definir"])
 
     # --- Respuestas que no necesitan IA ---
     if i == "humano":
@@ -616,10 +779,21 @@ def _conversar(texto, estado, ahora):
     if estado["cerrada"] and (d["fecha"] or d["hora"]) and not d["servicios"]:
         return a_humano("quiere cambiar o cancelar su cita", frase=FRASE_PASAR_ENCARGADA)
 
-    # Respondio a "¿Es para caballero o para niño?"
-    if estado["pregunte_corte"] and not d["servicios"] and (d["hombre"] or d["nino"]):
-        d["servicios"] = ["corte_nino" if d["nino"] else "corte_caballero"]
-        d["corte_sin_definir"] = False
+    # Respondio a "¿Es para dama, caballero, niño o niña?"
+    para_quien = [c for c, si in (("corte_nino", d["nino"]), ("corte_caballero", d["hombre"]),
+                                  ("corte_dama", d["dama"]), ("corte_nina", d["nina"])) if si]
+    if estado["pregunte_corte"] and not d["servicios"] and para_quien:
+        d["servicios"], d["corte_sin_definir"] = para_quien, False
+    # Suma lo que habia pedido junto con el corte o las uñas
+    pregunte = estado["pregunte_corte"] or estado["pregunte_unas"]
+    if pregunte and d["servicios"]:
+        contesto = (any(c.startswith("corte") for c in d["servicios"]) if estado["pregunte_corte"]
+                    else bool(SERVICIOS_UNAS & set(d["servicios"])))
+        if contesto and not re.search(r"\bsolo\b|\bsolamente\b|\bnada mas\b", d["t"]):
+            d["servicios"] = (d["servicios"] + [c for c in estado["junto_con"] if c not in d["servicios"]])[:MAX_SERVICIOS]
+            if estado["faltan_unas"] and not SERVICIOS_UNAS & set(d["servicios"]):
+                d["unas_sin_definir"] = True
+        estado["pregunte_unas"], estado["junto_con"], estado["faltan_unas"] = False, [], False
 
     # Cambia el servicio refiriendose al anterior: "¿y con barba?", "¿y para niño?"
     actual = estado["servicios"]
@@ -627,10 +801,9 @@ def _conversar(texto, estado, ahora):
         if (actual in (["corte_caballero"], ["corte_barba"]) and d["servicios"] == ["barba"]
                 and re.search(r"\b(con|tambien|mas|agreg\w*)( la)? [bv]ar[bv]a|\b[bv]ar[bv]a tambien", d["t"])):
             d["servicios"] = ["corte_barba"]
-        elif not d["servicios"] and d["nino"] and actual in (["corte_caballero"], ["corte_barba"]):
-            d["servicios"] = ["corte_nino"]
-        elif not d["servicios"] and d["hombre"] and actual == ["corte_nino"]:
-            d["servicios"] = ["corte_caballero"]
+        elif (not d["servicios"] and len(para_quien) == 1 and len(actual) == 1 and actual[0].startswith("corte")
+                and not (d["hombre"] and actual == ["corte_barba"])):
+            d["servicios"] = para_quien
     cambio = bool(actual and d["servicios"] and d["servicios"] != actual and not estado["cerrada"])
 
     # Guardar lo nuevo
@@ -675,13 +848,18 @@ def _conversar(texto, estado, ahora):
 
     # Ya hay servicio
     if estado["servicios"] and not estado["cerrada"]:
+        # Dijo "corte" o "uñas" sin decir cual: se pregunta antes de dar precios
+        es_corte = any(c.startswith("corte") for c in estado["servicios"])
+        if d["corte_sin_definir"] and not es_corte:
+            return preguntar_cual(estado, d, saludo)
+        if d["unas_sin_definir"] and not SERVICIOS_UNAS & set(estado["servicios"]):
+            return preguntar_cual(estado, dict(d, corte_sin_definir=False), saludo)
+        if d["servicios"] and estado["quiere_precio"]:  # ya habia preguntado el precio
+            estado["quiere_precio"] = False
+            return dar_precio_y_horarios(estado, ahora, "Con mucho gusto.")
         # Primero lo NUEVO que pide el cliente; la pregunta de horarios va de ultimo
         if cambio:
             return dar_precio_y_horarios(estado, ahora, "Con mucho gusto.")
-        es_corte = any(c.startswith("corte") for c in estado["servicios"])
-        if d["corte_sin_definir"] and not es_corte:
-            estado["pregunte_corte"] = True
-            return crear_respuesta("pregunta", "Con gusto le ayudo con el corte. ¿Es para caballero o para niño?")
         if d["depilacion"] and "depilacion_media_pierna" not in estado["servicios"] and not d["servicios"]:
             estado["servicios"], estado["ofrecidos"], estado["hora"] = ["depilacion_media_pierna"], [], None
             return dar_precio_y_horarios(estado, ahora, "Con mucho gusto.")
@@ -707,7 +885,7 @@ def _conversar(texto, estado, ahora):
             return ofrecer(estado, ahora, "Con mucho gusto.")
         if estado["ofrecidos"] and not d["servicios"] and i != "precio":
             # No dijo nada claro: aqui si se repite la eleccion de horario
-            nombres = " y ".join(con_articulo(c) for c in estado["servicios"])
+            nombres = juntar(con_articulo(c) for c in estado["servicios"])
             pregunta = pregunta_horarios(estado).replace("¿Le", "¿le", 1)
             return crear_respuesta("precio_horario", f"Para {nombres}, {pregunta}")
         if estado["fecha"] or i == "precio" or falta_dato(estado["servicios"]):
@@ -716,23 +894,25 @@ def _conversar(texto, estado, ahora):
         if d["servicios"]:
             claves = estado["servicios"]
             beneficio = HABLADO.get(claves[0], {}).get("beneficio", SERVICIOS[claves[0]]["beneficio"])
-            nombres = " y ".join(con_articulo(c, True) for c in claves)
+            nombres = juntar(con_articulo(c, True) for c in claves)
             if len(claves) == 1:
-                cuerpo = f"{mayuscula(nombres)} es muy buena elección: {beneficio}."
+                cuerpo = f"{mayuscula(nombres)} {'son' if SERVICIOS[claves[0]].get('plural') else 'es'} muy buena elección: {beneficio}."
             else:
                 cuerpo = f"Con gusto le ayudo con {nombres}."
             return crear_respuesta("recomendacion", f"{antes}{cuerpo} ¿Para qué día lo busca?")
         return crear_respuesta("pregunta", "Con mucho gusto. ¿Para qué día busca su cita?")
 
     # Todavia no hay servicio
-    if d["corte_sin_definir"]:
-        estado["pregunte_corte"] = True
-        return crear_respuesta("pregunta", f"{antes}Con gusto le ayudo con el corte. ¿Es para caballero o para niño?")
+    if d["corte_sin_definir"] or d["unas_sin_definir"]:
+        return preguntar_cual(estado, d, antes)
     if d["depilacion"]:
         estado["sugeridos"] = ["depilacion_media_pierna"]
         return crear_respuesta("recomendacion", f"{antes}{texto_recomendacion(estado['sugeridos'])} ¿Es la que busca?")
     if d["nino"]:
         estado["sugeridos"] = ["corte_nino"]
+        return crear_respuesta("recomendacion", f"{antes}{texto_recomendacion(estado['sugeridos'])} ¿Es lo que busca?")
+    if d["nina"] or re.search(r"\bdamas?\b|\bmujer|\bfemenin|\bpara (mi |una |la )?(senora|esposa)\b", d["t"]):
+        estado["sugeridos"] = ["corte_nina" if d["nina"] else "corte_dama"]
         return crear_respuesta("recomendacion", f"{antes}{texto_recomendacion(estado['sugeridos'])} ¿Es lo que busca?")
     if d["hombre"] or i == "recomendar":
         estado["sugeridos"] = ["corte_barba"] if d["hombre"] else ["corte_barba", "depilacion_media_pierna"]
@@ -752,14 +932,17 @@ def _conversar(texto, estado, ahora):
     estado["no_entendi"] += 1
     if estado["no_entendi"] >= 2:
         return a_humano("no se entendió lo que busca", frase=FRASE_PASAR_ENCARGADA)
-    return crear_respuesta("pregunta", "Disculpe, quiero ayudarle bien. ¿Busca corte, barba o depilación?")
+    if estado["pregunte_corte"] or estado["pregunte_unas"]:  # no contesto cual: se repite la pregunta
+        return crear_respuesta("pregunta", "Disculpe, quiero ayudarle bien. " + (
+            PREGUNTA_CORTE if estado["pregunte_corte"] else PREGUNTA_UNAS).split(". ", 1)[1])
+    return crear_respuesta("pregunta", "Disculpe, quiero ayudarle bien. ¿Busca corte, color, uñas, depilación o maquillaje?")
 
 
 def confirmar_cita(estado, nombre):
     """Resume la cita. Queda POR CONFIRMAR; guardarla y avisar es el Paso 3."""
     quien = colaboradora_para(estado["servicios"])
     estado["nombre"], estado["cerrada"] = nombre, True
-    detalle = " y ".join(f"{SERVICIOS[s]['nombre']} (Q{SERVICIOS[s]['precio']})" for s in estado["servicios"])
+    detalle = juntar(f"{SERVICIOS[s]['nombre']} ({precio_escrito(s)}){marca_demo(s)}" for s in estado["servicios"])
     cita = {
         "nombre": nombre, "servicios": list(estado["servicios"]), "fecha": estado["fecha"].isoformat(),
         "hora": estado["hora"], "colaboradora": quien["nombre"], "es_demo": True, "estado": "por confirmar",
@@ -950,7 +1133,10 @@ def texto_hablado(texto):
     t = t.replace(" _(horario DEMO)_", ", en horario de demostración")
     t = re.sub(r"\bcorte \+ barba", "corte con barba", t)
     t = t.replace("Corte + barba", "Corte con barba")
-    t = re.sub(r" \(Q(\d+)\)", r", Q\1", t)
+    t = re.sub(r" \((desde )?Q(\d+)\)", r", \1Q\2", t)
+    t = re.sub(r" _\(precio DEMO\)_(?= y (toma|toman) )", ", precio de demostración,", t)
+    t = t.replace(" _(precio DEMO)_", ", precio de demostración")
+    t = re.sub(r"\bgelish\b", "yélish", t, flags=re.I)  # para que la voz lo pronuncie bien
     t = re.sub(r"([ap]\.m\.)(?=\s*$|\s+[¿¡A-ZÁÉÍÓÚÑ])", r"\1.", t)  # punto final de la frase
     t = re.sub(r"(\blas )?\b(\d{1,2}):(\d{2}) ([ap])\.m\.", _hora_hablada, t)
     t = re.sub(r"Q(\d+)", lambda m: _corto(int(m.group(1))) + (" quetzal" if m.group(1) == "1" else " quetzales"), t)
