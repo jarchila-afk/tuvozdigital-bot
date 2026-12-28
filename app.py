@@ -751,6 +751,20 @@ def aviso_cita(numero, cliente, texto, urgente):
     )
 
 
+def aviso_demo(numero, nombre_perfil):
+    """Aviso a Jaime de que alguien empezo a probar a Valeria, para darle seguimiento."""
+    nombre = f"Nombre en WhatsApp: {nombre_perfil}\n" if nombre_perfil else ""
+    avisar_admin(
+        "💇 *Alguien está probando a Valeria*\n"
+        f"Número: +{numero}\n"
+        f"{nombre}"
+        f"Abrir su chat: https://wa.me/{numero}\n\n"
+        f"Responder: #{numero} tu mensaje",
+        numero,
+        "empezó la demo de Valeria (salón de belleza)",
+    )
+
+
 def procesar(numero, texto, tipo, nombre_perfil=None, con_voz=False):
     """Contesta UN solo mensaje al cliente por cada mensaje que escribe.
     Orden: 1) la pregunta nueva  2) lo que estaba pendiente  3) el menu.
@@ -767,11 +781,16 @@ def procesar(numero, texto, tipo, nombre_perfil=None, con_voz=False):
         reenviar_desde_admin(texto)
         return
 
-    # Demo del salon: SOLO el numero de Jaime. Se activa con "demo salon" y se
-    # sale con "salir demo". No usa la memoria de clientes.
-    if salon is not None and ADMIN_NUMBER and numero == ADMIN_NUMBER:
+    # Demo del salon. "demo salon": SOLO el numero de Jaime.
+    # "quiero probar valeria": cualquier persona, con limite de tiempo y mensajes.
+    # Se sale con "salir demo". No usa la memoria de clientes.
+    if salon is not None:
         try:
-            demo = salon.atender_demo(numero, texto, tipo, por_audio=con_voz)
+            demo = salon.atender_demo(
+                numero, texto, tipo, por_audio=con_voz,
+                es_admin=bool(ADMIN_NUMBER) and numero == ADMIN_NUMBER,
+                al_vencer=enviar_mensaje,  # manda la despedida a los 15 minutos
+            )
         except Exception as e:
             print("Salon: fallo la demo, contesta el agente normal:", e, flush=True)
             demo = None
@@ -793,6 +812,10 @@ def procesar(numero, texto, tipo, nombre_perfil=None, con_voz=False):
                     print("Salon: fallo la voz, se contesta por escrito:", e, flush=True)
             if not con_audio or demo.get("resumen"):
                 enviar_mensaje(numero, demo["texto"] + ("\n\n" + MENU if demo["termino"] else ""))
+            if demo.get("despedida"):  # llego al limite de mensajes
+                enviar_mensaje(numero, demo["despedida"])
+            if demo.get("prospecto_nuevo"):
+                aviso_demo(numero, nombre_perfil)
             return
 
     estado = estado_clientes.get(numero)
@@ -957,9 +980,12 @@ def atender_mensaje(msg_id, numero, texto, tipo, nombre_perfil, media_id=None):
                 if datos:
                     transcrito = transcribir_audio(datos, tipo_audio)
             if not transcrito:
-                # En la demo del salon contesta Valeria, de usted y por escrito
-                if salon is not None and numero == ADMIN_NUMBER and salon.en_demo(numero):
+                # En la demo del salon contesta Valeria, de usted
+                if salon is not None and salon.en_demo(numero):
+                    despedida = salon.audio_no_entendido(numero)  # tambien cuenta como mensaje
                     responder(numero, salon.NO_ESCUCHE, con_voz=True)
+                    if despedida:
+                        enviar_mensaje(numero, despedida)
                     return
                 # No se entendio: un solo mensaje corto al cliente (con voz)
                 responder(numero, NO_TE_ESCUCHE, con_voz=True)
