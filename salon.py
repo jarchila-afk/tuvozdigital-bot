@@ -662,7 +662,8 @@ def estado_nuevo():
             "ofrecidos": [], "hora": None, "nombre": None, "cerrada": False,
             "pregunte_corte": False, "pregunte_unas": False, "precio_dado": False,
             "junto_con": [], "faltan_unas": False, "quiere_precio": False,
-            "no_entendi": 0, "horas_rechazadas": 0, "recien_confirmada": False}
+            "no_entendi": 0, "horas_rechazadas": 0, "recien_confirmada": False,
+            "hora_pedida": None}
 
 
 def preparar_horarios(estado, ahora):
@@ -696,11 +697,18 @@ def preguntar_cual(estado, d, antes=""):
 
 
 def ofrecer(estado, ahora, antes=""):
+    pedida, estado["hora_pedida"] = estado["hora_pedida"], None
+    con_esa_hora = [f for f, horas in HORARIOS_DEMO.items() if pedida in horas]
+    if con_esa_hora:  # esa hora si existe: se le ofrece
+        estado["franja"], antes = con_esa_hora[0], antes or "Con mucho gusto."
     if not colaboradora_para(estado["servicios"]):
         return a_humano("no hay una colaboradora para eso", antes)
     if not preparar_horarios(estado, ahora):
         estado["ofrecidos"] = []
         return a_humano("día sin horario confirmado", (antes + " Para ese día me falta confirmar el horario.").strip())
+    if pedida and pedida not in estado["ofrecidos"]:  # primero se le dice que esa hora no hay
+        las = "la" if pedida[:2] in ("01", "13") else "las"
+        antes = (antes + f" A {las} {hora_bonita(pedida)} no tengo espacio, pero le puedo ofrecer otros horarios.").strip()
     return crear_respuesta("precio_horario", (antes + "\n\n" + pregunta_horarios(estado)).strip())
 
 
@@ -905,6 +913,8 @@ def _conversar(texto, estado, ahora):
         estado["franja"] = d["franja"]
     elif d["hora"]:
         estado["franja"] = "manana" if d["hora"] < "12:00" else "tarde"
+    if d["hora"] and i != "horario":  # "¿abren a las 7?" no es pedir cita a las 7
+        estado["hora_pedida"] = d["hora"]
 
     # Datos que Valeria no puede prometer
     if d["otro_servicio"]:
@@ -957,10 +967,11 @@ def _conversar(texto, estado, ahora):
         if i == "caro":
             return dar_precio_y_horarios(estado, ahora, "Entiendo, y vale la pena.")
         if d["hora"] and estado["ofrecidos"] and d["hora"] not in estado["ofrecidos"] and not d["servicios"]:
-            estado["horas_rechazadas"] += 1
+            if not any(d["hora"] in horas for horas in HORARIOS_DEMO.values()):
+                estado["horas_rechazadas"] += 1
             if estado["horas_rechazadas"] >= 2:
                 return a_humano("pide una hora que no se le ofreció", frase=FRASE_PASAR_ENCARGADA)
-            return ofrecer(estado, ahora, f"A las {hora_bonita(d['hora'])} no se lo puedo asegurar.")
+            return ofrecer(estado, ahora)
         if d["franja"] and estado["ofrecidos"] and not d["servicios"]:
             return ofrecer(estado, ahora, "Con mucho gusto.")
         if d["fecha"] and estado["precio_dado"] and i != "precio" and not falta_dato(estado["servicios"]):
