@@ -1,6 +1,7 @@
 # salon.py - MODO SALON DE BELLEZA (Tu Voz Digital)
 # PASO 1: datos.  PASO 2: conversacion de Valeria.
-# PASO 3: demostracion por WhatsApp, solo para el numero del administrador.
+# PASO 3: demostracion por WhatsApp ("demo salon" para el administrador y
+#         "quiero probar valeria" para una duena de salon, con limites).
 # No lleva escritos tokens, claves ni la direccion de la base de datos.
 
 import json
@@ -775,7 +776,7 @@ def confirmar_cita(estado, nombre):
 
 # =====================================================================
 # PASO 3: DEMOSTRACION POR WHATSAPP
-# app.py solo llama a esto cuando escribe el numero del administrador.
+# app.py le pregunta primero a esto; si devuelve None, contesta el agente normal.
 # No guarda nada en la base de datos: si el servidor se reinicia, la demo se cierra.
 # =====================================================================
 
@@ -784,6 +785,116 @@ SOLO_ESCRITO = "Disculpe, eso no lo puedo ver. ¿Me lo puede escribir, por favor
 
 _demos = {}  # numero -> estado de la conversacion
 _demos_lock = threading.Lock()
+
+# ---------- Demo para prospectos: "quiero probar valeria" ----------
+MINUTOS_PROSPECTO = 15    # la demo dura maximo esto...
+MENSAJES_PROSPECTO = 20   # ...o esta cantidad de mensajes, lo que llegue primero
+DEMOS_POR_DIA = 3         # por numero, para cuidar la llave de Groq
+ESPERA_DESPEDIDA = 20     # segundos: no mandar la despedida encima de una respuesta
+
+FRASE_PROSPECTO = (
+    r"((hola|buenas|buen dia|buenos dias|buenas tardes|buenas noches) )*"
+    r"(yo )?(quiero|quisiera|me gustaria) probar (a )?(la )?[bv]aleria( por favor| gracias)*"
+)
+
+BIENVENIDA_PROSPECTO = (
+    "✅ *Demo de Valeria para salones de belleza.*\n"
+    f"Dura hasta {MINUTOS_PROSPECTO} minutos o {MENSAJES_PROSPECTO} mensajes. "
+    "Puede escribir o mandar notas de voz.\n"
+    "Los precios y horarios son de ejemplo y no se guarda ninguna cita. "
+    "Para terminar escriba *salir demo*.\n\n"
+)
+
+DESPEDIDA_PROSPECTO = (
+    "Gracias por probar a Valeria 😊 Así puede atender su salón de día y de noche.\n\n"
+    "Escriba *2* para conocer los planes o *3* para hablar con un asesor.\n\n"
+    "*TuVozDigital*"
+)
+
+LIMITE_DEL_DIA = (
+    f"Hoy ya probó a Valeria {DEMOS_POR_DIA} veces 😊 Mañana puede probarla otra vez.\n\n"
+    "Escriba *2* para conocer los planes o *3* para hablar con un asesor.\n\n"
+    "*TuVozDigital*"
+)
+
+_prospectos = {}  # numero -> {"inicio", "ultimo", "mensajes", "al_vencer"}
+_usos = {}        # numero -> (fecha, cuantas demos lleva ese dia)
+_candados = {}    # numero -> candado propio, para que nadie espere a otra persona
+
+
+def _candado(numero):
+    with _demos_lock:
+        return _candados.setdefault(numero, threading.Lock())
+
+
+def es_frase_prospecto(texto):
+    return bool(re.fullmatch(FRASE_PROSPECTO, normalizar(texto)))
+
+
+def _cerrar(numero):
+    _demos.pop(numero, None)
+    _prospectos.pop(numero, None)
+
+
+def _programar(numero, sesion, segundos):
+    reloj = threading.Timer(segundos, _vencer, args=(numero, sesion))
+    reloj.daemon = True
+    reloj.start()
+
+
+def _vencer(numero, sesion):
+    """A los 15 minutos cierra la demo sola y manda la despedida."""
+    try:
+        with _candado(numero):
+            if _prospectos.get(numero) is not sesion:  # ya salio, o empezo otra demo
+                return
+            falta = sesion["ultimo"] + ESPERA_DESPEDIDA - time.time()
+            if falta <= 0:
+                _cerrar(numero)
+        if falta > 0:  # se le esta contestando algo: la despedida va despues
+            _programar(numero, sesion, falta)
+            return
+        sesion["al_vencer"](numero, DESPEDIDA_PROSPECTO)
+    except Exception as e:
+        print("Salon: error al cerrar la demo por tiempo:", e, flush=True)
+
+
+def _contar_mensaje(numero):
+    """Suma un mensaje del prospecto. Al llegar al limite cierra la demo y
+    devuelve la despedida (va DESPUES de la respuesta). Si no, devuelve None."""
+    sesion = _prospectos.get(numero)
+    if sesion is None:
+        return None
+    sesion["mensajes"] += 1
+    sesion["ultimo"] = time.time()
+    if sesion["mensajes"] < MENSAJES_PROSPECTO:
+        return None
+    _cerrar(numero)
+    return DESPEDIDA_PROSPECTO
+
+
+def audio_no_entendido(numero):
+    """La nota de voz tambien cuenta aunque no se entienda. Devuelve la despedida o None."""
+    with _candado(numero):
+        return _contar_mensaje(numero)
+
+
+def _empezar_prospecto(numero, al_vencer):
+    hoy = datetime.now(HORA_GUATEMALA).date()
+    for n in [n for n, (f, _) in list(_usos.items()) if f != hoy]:
+        _usos.pop(n, None)
+    usadas = _usos.get(numero, (hoy, 0))[1]
+    if usadas >= DEMOS_POR_DIA:
+        _cerrar(numero)
+        return {"texto": LIMITE_DEL_DIA, "termino": False}
+    respuesta, estado = conversar("hola")
+    _usos[numero] = (hoy, usadas + 1)
+    ahora = time.time()
+    sesion = {"inicio": ahora, "ultimo": ahora, "mensajes": 0, "al_vencer": al_vencer}
+    _demos[numero], _prospectos[numero] = estado, sesion
+    _programar(numero, sesion, MINUTOS_PROSPECTO * 60)
+    return {"texto": BIENVENIDA_PROSPECTO + respuesta["texto"], "termino": False,
+            "prospecto_nuevo": True}
 
 
 # ---------- Texto hablado: numeros, precios y horas en palabras ----------
@@ -857,30 +968,54 @@ def en_demo(numero):
     return numero in _demos
 
 
-def atender_demo(numero, texto, tipo="text", por_audio=False):
+def atender_demo(numero, texto, tipo="text", por_audio=False, es_admin=True, al_vencer=None):
     """Devuelve None si el mensaje NO es de la demo (contesta el agente normal).
+    es_admin:  "demo salon" solo funciona si es True.
+    al_vencer: funcion(numero, texto) que manda la despedida a los 15 minutos.
+               Sin ella, "quiero probar valeria" no se activa.
     Si es de la demo devuelve:
       "texto"    lo que va por escrito
       "termino"  True si se cerro la demo
       "hablado"  (solo si mando nota de voz) lo que se dice con voz
-      "resumen"  True si, ademas de la voz, tambien se manda el texto"""
-    with _demos_lock:
-        orden = normalizar(texto)
-        if orden == "demo salon" and not por_audio:
+      "resumen"  True si, ademas de la voz, tambien se manda el texto
+      "despedida"        mensaje aparte que va al final (limite de mensajes)
+      "prospecto_nuevo"  True si alguien acaba de empezar la demo"""
+    orden = normalizar(texto)
+    pide_admin = es_admin and orden == "demo salon" and not por_audio
+    pide_prospecto = al_vencer is not None and tipo == "text" and not por_audio and es_frase_prospecto(texto)
+    # Los clientes normales salen aqui, sin esperar a nadie
+    if numero not in _demos and not pide_admin and not pide_prospecto:
+        return None
+    with _candado(numero):
+        if pide_admin:
+            _cerrar(numero)
             respuesta, _demos[numero] = conversar("hola")
             return {"texto": "✅ *Demo de salón activada.* Para terminar escriba *salir demo*.\n\n"
                              + respuesta["texto"], "termino": False}
+        sesion = _prospectos.get(numero)
+        if pide_prospecto and sesion is None:
+            return _empezar_prospecto(numero, al_vencer)
         if numero not in _demos:
             return None
         if re.fullmatch(r"salir( de)?( la)? demo", orden):
-            del _demos[numero]
+            _cerrar(numero)
             return {"texto": "✅ Demo terminada.", "termino": True}
+        if sesion and time.time() - sesion["inicio"] >= MINUTOS_PROSPECTO * 60:
+            _cerrar(numero)
+            return {"texto": DESPEDIDA_PROSPECTO, "termino": False}
+        estado = _demos[numero]
+        despedida = _contar_mensaje(numero)  # el administrador no tiene limite
         if tipo != "text":
-            return {"texto": SOLO_ESCRITO, "termino": False}
-        respuesta, _demos[numero] = conversar(texto, _demos[numero])
+            return {"texto": SOLO_ESCRITO, "termino": False, "despedida": despedida}
+        if pide_prospecto:  # la escribio otra vez: empieza de nuevo, con los mismos limites
+            texto, estado = "hola", None
+        respuesta, estado = conversar(texto, estado)
+        if despedida is None:
+            _demos[numero] = estado
         salida = respuesta["texto"]
         if respuesta["pasar_a_humano"]:
-            salida += f"\n\n_(DEMO: aquí pasaría a la encargada. Motivo: {respuesta['motivo']})_"
+            motivo = "" if sesion else f". Motivo: {respuesta['motivo']}"  # nota interna, solo administrador
+            salida += f"\n\n_(DEMO: aquí pasaría a la encargada{motivo})_"
         if respuesta["cita"]:
             salida += "\n\n_(DEMO: cita por confirmar, no se guardó)_"
         hablado = None
@@ -890,4 +1025,5 @@ def atender_demo(numero, texto, tipo="text", por_audio=False):
                 hablado += " Nota de la demostración: aquí el chat pasaría a la encargada."
             if respuesta["cita"]:
                 hablado += " Le dejo también el resumen por escrito."
-        return {"texto": salida, "termino": False, "hablado": hablado, "resumen": bool(respuesta["cita"])}
+        return {"texto": salida, "termino": False, "hablado": hablado,
+                "resumen": bool(respuesta["cita"]), "despedida": despedida}
